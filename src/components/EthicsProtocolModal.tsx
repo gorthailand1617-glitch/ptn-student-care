@@ -7,14 +7,19 @@ interface Props {
 
 export const EthicsProtocolModal: React.FC<Props> = ({ onAccept }) => {
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
-      <div className="w-full max-w-lg rounded-3xl bg-[#ECF3F7] p-6 shadow-2xl border border-white space-y-4">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-xs p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="ethics-modal-title"
+    >
+      <div className="w-full max-w-lg rounded-3xl clay-modal p-6 shadow-2xl space-y-4">
         <div className="flex items-center gap-3 text-[#2B3E50]">
-          <div className="w-11 h-11 rounded-2xl bg-[#92C2C2]/40 flex items-center justify-center shrink-0">
+          <div className="w-11 h-11 rounded-2xl bg-[#4A7C82]/25 flex items-center justify-center shrink-0">
             <ShieldCheck className="w-6 h-6 text-[#4A7C82]" />
           </div>
           <div>
-            <h2 className="text-lg font-bold">ข้อตกลงจริยธรรมการใช้ข้อมูล (Teacher Ethics Protocol)</h2>
+            <h2 id="ethics-modal-title" className="text-lg font-bold">ข้อตกลงจริยธรรมการใช้ข้อมูล (Teacher Ethics Protocol)</h2>
             <p className="text-xs text-slate-600">มาตรฐาน PTN CARE & PDPA โรงเรียนเปรมติณสูลานนท์</p>
           </div>
         </div>

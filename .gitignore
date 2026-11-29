@@ -1,11 +1,13 @@
 # Dependencies
 node_modules/
+functions/node_modules/
+functions/lib/
 
 # Production build
 dist/
 dist-ssr/
 
-# Environment variables (NEVER commit API keys)
+# Environment variables (NEVER commit API keys or admin hashes)
 .env
 .env.local
 .env.development.local
@@ -31,5 +33,6 @@ firestore-debug.log
 *.xlsx
 *.jpg
 graduation-support-v3.html
+src/data/ptnRoster69.json
 
 .vercel

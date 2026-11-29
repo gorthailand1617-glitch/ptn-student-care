@@ -9,16 +9,22 @@ import {
   Download,
   Upload,
   History,
+  KeyRound,
+  Lock,
 } from 'lucide-react';
-import { SchoolProfile, Student, TeacherStaff } from '../types';
+import { AdminCredential, SchoolProfile, Student, TeacherStaff } from '../types';
 import { ConfirmDialogState } from './ui/ClayPrimitives';
+import { generateSalt, getEnvAdminCredential, hashPassword, verifyPassword } from '../utils/passwordCrypto';
 
 interface Props {
   tab: number; // 0=จัดการผู้ใช้ทุกคน, 1=ตั้งค่าโรงเรียน/ปีการศึกษา, 2=สำรองข้อมูล/Snapshot
   staff: TeacherStaff[];
   school: SchoolProfile;
   students: Student[];
+  adminCredential: AdminCredential | null;
+  onUpdateAdminCredential: (next: AdminCredential) => void;
   onUpdateStaff: (next: TeacherStaff[], auditAction: string) => void;
+  onSetStudentPassword: (studentId: string, kind: 'student' | 'parent', password: string) => Promise<void>;
   onAddStudent: (code: string, name: string, room: string, parentPhone: string) => void;
   onDeleteStudent: (studentId: string) => void;
   onRequestConfirm: (dialog: Omit<ConfirmDialogState, 'open'>) => void;
@@ -27,6 +33,7 @@ interface Props {
   onImportBackup: (jsonText: string) => void;
   onCreateTermSnapshot: (termLabel: string) => void;
   onSeedToFirestore: () => Promise<void>;
+  onNotify?: (msg: string, variant?: 'success' | 'info' | 'warning') => void;
 }
 
 const STAFF_ROLE_LABELS: Record<TeacherStaff['staffRole'], string> = {
@@ -37,12 +44,17 @@ const STAFF_ROLE_LABELS: Record<TeacherStaff['staffRole'], string> = {
   case_manager: 'ครูผู้ดูแลเคส',
 };
 
+const MAX_BACKUP_BYTES = 10 * 1024 * 1024;
+
 export const SysAdminView: React.FC<Props> = ({
   tab,
   staff,
   school,
   students,
+  adminCredential,
+  onUpdateAdminCredential,
   onUpdateStaff,
+  onSetStudentPassword,
   onAddStudent,
   onDeleteStudent,
   onRequestConfirm,
@@ -51,13 +63,27 @@ export const SysAdminView: React.FC<Props> = ({
   onImportBackup,
   onCreateTermSnapshot,
   onSeedToFirestore,
+  onNotify,
 }) => {
   const [seedingCloud, setSeedingCloud] = useState(false);
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
+  const [staffPassword, setStaffPassword] = useState('');
   const [staffRole, setStaffRole] = useState<TeacherStaff['staffRole']>('homeroom');
   const [selectedRooms, setSelectedRooms] = useState<string[]>([]);
+
+  // Inline password reset state for staff and students/parents
+  const [editingStaffPwId, setEditingStaffPwId] = useState<string | null>(null);
+  const [staffPwDraft, setStaffPwDraft] = useState('');
+  const [editingStudentPw, setEditingStudentPw] = useState<{ id: string; kind: 'student' | 'parent' } | null>(null);
+  const [studentPwDraft, setStudentPwDraft] = useState('');
+
+  // Admin passcode change state
+  const [currentAdminPw, setCurrentAdminPw] = useState('');
+  const [newAdminPw, setNewAdminPw] = useState('');
+  const [confirmAdminPw, setConfirmAdminPw] = useState('');
+
   const [stuCode, setStuCode] = useState('');
   const [stuName, setStuName] = useState('');
   const [stuRoom, setStuRoom] = useState('ม.1/1');
@@ -76,9 +102,23 @@ export const SysAdminView: React.FC<Props> = ({
     setSelectedRooms((prev) => (prev.includes(r) ? prev.filter((x) => x !== r) : [...prev, r]));
   };
 
-  const handleAddStaff = (e: React.FormEvent) => {
+  const handleAddStaff = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
+    if (staffPassword && staffPassword.length < 6) {
+      onNotify?.('รหัสผ่านบุคลากรต้องมีความยาวอย่างน้อย 6 ตัวอักษร', 'warning');
+      return;
+    }
+
+    let passwordHash: string | undefined;
+    let passwordSalt: string | undefined;
+    let passwordUpdatedAt: string | undefined;
+    if (staffPassword) {
+      passwordSalt = generateSalt();
+      passwordHash = await hashPassword(staffPassword, passwordSalt);
+      passwordUpdatedAt = new Date().toISOString();
+    }
+
     const item: TeacherStaff = {
       id: `staff-${Date.now()}`,
       name: name.trim(),
@@ -87,12 +127,65 @@ export const SysAdminView: React.FC<Props> = ({
       staffRole,
       rooms: staffRole === 'homeroom' ? selectedRooms : [],
       active: true,
+      passwordHash,
+      passwordSalt,
+      passwordUpdatedAt,
     };
     onUpdateStaff([item, ...staff], `เพิ่มบุคลากร: ${item.name} (${STAFF_ROLE_LABELS[item.staffRole]})`);
     setName('');
     setEmail('');
     setPhone('');
+    setStaffPassword('');
     setSelectedRooms([]);
+  };
+
+  const handleSaveStaffPassword = async (member: TeacherStaff) => {
+    if (staffPwDraft.length < 6) {
+      onNotify?.('รหัสผ่านต้องมีความยาวอย่างน้อย 6 ตัวอักษร', 'warning');
+      return;
+    }
+    const salt = generateSalt();
+    const hash = await hashPassword(staffPwDraft, salt);
+    const next = staff.map((s) =>
+      s.id === member.id
+        ? { ...s, passwordHash: hash, passwordSalt: salt, passwordUpdatedAt: new Date().toISOString() }
+        : s
+    );
+    onUpdateStaff(next, `Admin กำหนด/รีเซ็ตรหัสผ่านให้ ${member.name}`);
+    setEditingStaffPwId(null);
+    setStaffPwDraft('');
+  };
+
+  const handleChangeAdminPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const activeCred = adminCredential || getEnvAdminCredential();
+    if (!activeCred) {
+      onNotify?.('ไม่พบรหัสผ่าน Admin ตั้งต้นใน .env.local', 'warning');
+      return;
+    }
+    const validCurrent = await verifyPassword(currentAdminPw, activeCred.salt, activeCred.hash);
+    if (!validCurrent) {
+      onNotify?.('รหัสผ่าน Admin ปัจจุบันไม่ถูกต้อง', 'warning');
+      return;
+    }
+    if (newAdminPw.length < 6) {
+      onNotify?.('รหัสผ่านใหม่ต้องมีความยาวอย่างน้อย 6 ตัวอักษร', 'warning');
+      return;
+    }
+    if (newAdminPw !== confirmAdminPw) {
+      onNotify?.('ยืนยันรหัสผ่านใหม่ไม่ตรงกัน', 'warning');
+      return;
+    }
+    const nextSalt = generateSalt();
+    const nextHash = await hashPassword(newAdminPw, nextSalt);
+    onUpdateAdminCredential({
+      salt: nextSalt,
+      hash: nextHash,
+      updatedAt: new Date().toISOString(),
+    });
+    setCurrentAdminPw('');
+    setNewAdminPw('');
+    setConfirmAdminPw('');
   };
 
   const handleToggleActive = (id: string) => {
@@ -128,8 +221,10 @@ export const SysAdminView: React.FC<Props> = ({
         </h2>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
           <div>
-            <label className="text-xs font-semibold text-[#2B3E50] block mb-1">ชื่อสถานศึกษา</label>
+            <label htmlFor="school-name" className="text-xs font-semibold text-[#2B3E50] block mb-1">ชื่อสถานศึกษา</label>
             <input
+              id="school-name"
+              name="schoolName"
               type="text"
               value={schoolForm.schoolName}
               onChange={(e) => setSchoolForm({ ...schoolForm, schoolName: e.target.value })}
@@ -137,8 +232,10 @@ export const SysAdminView: React.FC<Props> = ({
             />
           </div>
           <div>
-            <label className="text-xs font-semibold text-[#2B3E50] block mb-1">สังกัด</label>
+            <label htmlFor="school-affiliation" className="text-xs font-semibold text-[#2B3E50] block mb-1">สังกัด</label>
             <input
+              id="school-affiliation"
+              name="affiliation"
               type="text"
               value={schoolForm.affiliation}
               onChange={(e) => setSchoolForm({ ...schoolForm, affiliation: e.target.value })}
@@ -146,8 +243,10 @@ export const SysAdminView: React.FC<Props> = ({
             />
           </div>
           <div>
-            <label className="text-xs font-semibold text-[#2B3E50] block mb-1">ปีการศึกษา</label>
+            <label htmlFor="school-year" className="text-xs font-semibold text-[#2B3E50] block mb-1">ปีการศึกษา</label>
             <input
+              id="school-year"
+              name="academicYear"
               type="text"
               value={schoolForm.academicYear}
               onChange={(e) => setSchoolForm({ ...schoolForm, academicYear: e.target.value })}
@@ -155,8 +254,10 @@ export const SysAdminView: React.FC<Props> = ({
             />
           </div>
           <div>
-            <label className="text-xs font-semibold text-[#2B3E50] block mb-1">ภาคเรียน</label>
+            <label htmlFor="school-term" className="text-xs font-semibold text-[#2B3E50] block mb-1">ภาคเรียน</label>
             <select
+              id="school-term"
+              name="term"
               value={schoolForm.term}
               onChange={(e) => setSchoolForm({ ...schoolForm, term: e.target.value })}
               className="clay-input w-full px-3 py-2 text-sm"
@@ -166,8 +267,10 @@ export const SysAdminView: React.FC<Props> = ({
             </select>
           </div>
           <div>
-            <label className="text-xs font-semibold text-[#2B3E50] block mb-1">ชื่อผู้ลงนามในรายงาน PDF</label>
+            <label htmlFor="school-director" className="text-xs font-semibold text-[#2B3E50] block mb-1">ชื่อผู้ลงนามในรายงาน PDF</label>
             <input
+              id="school-director"
+              name="directorName"
               type="text"
               value={schoolForm.directorName}
               onChange={(e) => setSchoolForm({ ...schoolForm, directorName: e.target.value })}
@@ -175,8 +278,10 @@ export const SysAdminView: React.FC<Props> = ({
             />
           </div>
           <div>
-            <label className="text-xs font-semibold text-[#2B3E50] block mb-1">ตำแหน่งผู้ลงนาม</label>
+            <label htmlFor="school-director-title" className="text-xs font-semibold text-[#2B3E50] block mb-1">ตำแหน่งผู้ลงนาม</label>
             <input
+              id="school-director-title"
+              name="directorTitle"
               type="text"
               value={schoolForm.directorTitle}
               onChange={(e) => setSchoolForm({ ...schoolForm, directorTitle: e.target.value })}
@@ -184,8 +289,10 @@ export const SysAdminView: React.FC<Props> = ({
             />
           </div>
           <div>
-            <label className="text-xs font-semibold text-[#2B3E50] block mb-1">LINE LIFF ID</label>
+            <label htmlFor="school-liff" className="text-xs font-semibold text-[#2B3E50] block mb-1">LINE LIFF ID</label>
             <input
+              id="school-liff"
+              name="lineLiffId"
               type="text"
               value={schoolForm.lineLiffId}
               onChange={(e) => setSchoolForm({ ...schoolForm, lineLiffId: e.target.value })}
@@ -194,8 +301,10 @@ export const SysAdminView: React.FC<Props> = ({
             />
           </div>
           <div>
-            <label className="text-xs font-semibold text-[#2B3E50] block mb-1">LINE Webhook Endpoint</label>
+            <label htmlFor="school-webhook" className="text-xs font-semibold text-[#2B3E50] block mb-1">LINE Webhook Endpoint</label>
             <input
+              id="school-webhook"
+              name="lineWebhookUrl"
               type="text"
               value={schoolForm.lineWebhookUrl}
               onChange={(e) => setSchoolForm({ ...schoolForm, lineWebhookUrl: e.target.value })}
@@ -215,7 +324,7 @@ export const SysAdminView: React.FC<Props> = ({
           >
             บันทึกการตั้งค่า
           </button>
-          {savedNotice && <span className="text-xs font-semibold text-emerald-700">{savedNotice}</span>}
+          {savedNotice && <span className="text-xs font-semibold text-emerald-400">{savedNotice}</span>}
         </div>
       </div>
     );
@@ -234,6 +343,8 @@ export const SysAdminView: React.FC<Props> = ({
           </p>
           <div className="flex flex-wrap gap-2">
             <input
+              id="snapshot-term"
+              name="snapshotTerm"
               type="text"
               value={snapshotTerm}
               onChange={(e) => setSnapshotTerm(e.target.value)}
@@ -286,6 +397,11 @@ export const SysAdminView: React.FC<Props> = ({
                 onChange={(e) => {
                   const file = e.target.files?.[0];
                   if (!file) return;
+                  if (file.size > MAX_BACKUP_BYTES) {
+                    onNotify?.('ไฟล์สำรองต้องมีขนาดไม่เกิน 10 MB', 'warning');
+                    e.target.value = '';
+                    return;
+                  }
                   const reader = new FileReader();
                   reader.onload = () => onImportBackup(String(reader.result || ''));
                   reader.readAsText(file, 'utf-8');
@@ -299,15 +415,66 @@ export const SysAdminView: React.FC<Props> = ({
     );
   }
 
-  // Tab 0: Staff Management (Homeroom Advisors, Counselors, Case Managers)
+  // Tab 0: Staff, Student/Parent & Admin Password Management
   return (
     <div className="space-y-5">
+      {/* Admin Passcode Management */}
+      <form onSubmit={handleChangeAdminPassword} className="clay-card p-5 space-y-3">
+        <h2 className="text-lg font-bold text-[#2B3E50] flex items-center gap-2">
+          <Lock className="w-5 h-5 text-[#4A7C82]" /> เปลี่ยนรหัสผ่านผู้ดูแลระบบ (Admin Passcode)
+        </h2>
+        <p className="text-xs text-slate-600">
+          รหัสผ่านถูกจัดเก็บด้วยอัลกอริทึม PBKDF2-SHA256 แบบใส่ Salt เฉพาะตัว ไม่เก็บรหัสผ่านจริงในโค้ด
+        </p>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          <input
+            id="admin-pw-current"
+            name="currentAdminPassword"
+            type="password"
+            autoComplete="current-password"
+            required
+            value={currentAdminPw}
+            onChange={(e) => setCurrentAdminPw(e.target.value)}
+            placeholder="รหัสผ่าน Admin ปัจจุบัน"
+            className="clay-input px-3 py-2 text-sm"
+          />
+          <input
+            id="admin-pw-new"
+            name="newAdminPassword"
+            type="password"
+            autoComplete="new-password"
+            required
+            value={newAdminPw}
+            onChange={(e) => setNewAdminPw(e.target.value)}
+            placeholder="รหัสผ่านใหม่ (อย่างน้อย 6 ตัว)"
+            className="clay-input px-3 py-2 text-sm"
+          />
+          <input
+            id="admin-pw-confirm"
+            name="confirmAdminPassword"
+            type="password"
+            autoComplete="new-password"
+            required
+            value={confirmAdminPw}
+            onChange={(e) => setConfirmAdminPw(e.target.value)}
+            placeholder="ยืนยันรหัสผ่านใหม่"
+            className="clay-input px-3 py-2 text-sm"
+          />
+        </div>
+        <button type="submit" className="clay-btn-primary px-5 py-2 text-xs font-semibold inline-flex items-center gap-1.5">
+          <KeyRound className="w-3.5 h-3.5" /> บันทึกรหัสผ่าน Admin ใหม่
+        </button>
+      </form>
+
+      {/* Add Staff + Initial Password */}
       <form onSubmit={handleAddStaff} className="clay-card p-5 space-y-3">
         <h2 className="text-lg font-bold text-[#2B3E50] flex items-center gap-2">
           <UserPlus className="w-5 h-5 text-[#4A7C82]" /> เพิ่มครูประจำชั้น / ครูแนะแนว / ครูผู้ดูแลเคส
         </h2>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
           <input
+            id="staff-add-name"
+            name="staffName"
             type="text"
             required
             value={name}
@@ -316,20 +483,36 @@ export const SysAdminView: React.FC<Props> = ({
             className="clay-input px-3 py-2 text-sm"
           />
           <input
+            id="staff-add-email"
+            name="staffEmail"
             type="email"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
-            placeholder="อีเมล (สำหรับ Firebase Auth)"
+            placeholder="อีเมล (สำหรับเข้าสู่ระบบ)"
             className="clay-input px-3 py-2 text-sm"
           />
           <input
+            id="staff-add-phone"
+            name="staffPhone"
             type="text"
             value={phone}
             onChange={(e) => setPhone(e.target.value)}
             placeholder="เบอร์โทรติดต่อ"
             className="clay-input px-3 py-2 text-sm"
           />
+          <input
+            id="staff-add-password"
+            name="staffPassword"
+            type="password"
+            autoComplete="new-password"
+            value={staffPassword}
+            onChange={(e) => setStaffPassword(e.target.value)}
+            placeholder="รหัสผ่านเริ่มต้น (≥6 ตัว)"
+            className="clay-input px-3 py-2 text-sm"
+          />
           <select
+            id="staff-add-role"
+            name="staffRole"
             value={staffRole}
             onChange={(e) => setStaffRole(e.target.value as TeacherStaff['staffRole'])}
             className="clay-input px-3 py-2 text-sm"
@@ -372,55 +555,109 @@ export const SysAdminView: React.FC<Props> = ({
         </button>
       </form>
 
+      {/* Staff List + Password Assignment */}
       <div className="clay-card p-5 space-y-3">
         <h3 className="font-bold text-[#2B3E50] flex items-center gap-2">
-          <Shield className="w-4 h-4 text-[#4A7C82]" /> รายชื่อบุคลากรในระบบ ({staff.length} คน)
+          <Shield className="w-4 h-4 text-[#4A7C82]" /> รายชื่อบุคลากรและรหัสผ่าน ({staff.length} คน)
         </h3>
         <div className="space-y-2">
-          {staff.map((s) => (
-            <div key={s.id} className="clay-card-light p-3.5 flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="font-bold text-sm text-[#2B3E50]">{s.name}</span>
-                  <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-[#4A7C82]/15 text-[#2B3E50]">
-                    {STAFF_ROLE_LABELS[s.staffRole]}
-                  </span>
-                  {!s.active && (
-                    <span className="text-[11px] px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 font-semibold">
-                      ปิดใช้งาน
-                    </span>
-                  )}
+          {staff.map((s) => {
+            const hasPw = Boolean(s.passwordHash && s.passwordSalt);
+            const isEditingPw = editingStaffPwId === s.id;
+            return (
+              <div key={s.id} className="clay-card-light p-3.5 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-bold text-sm text-[#2B3E50]">{s.name}</span>
+                      <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-[#4A7C82]/15 text-[#2B3E50]">
+                        {STAFF_ROLE_LABELS[s.staffRole]}
+                      </span>
+                      <span
+                        className={`text-[11px] px-2 py-0.5 rounded-full font-semibold ${
+                          hasPw ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
+                        }`}
+                      >
+                        {hasPw ? 'ตั้งรหัสแล้ว' : 'ยังไม่ตั้งรหัส'}
+                      </span>
+                      {!s.active && (
+                        <span className="text-[11px] px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 font-semibold">
+                          ปิดใช้งาน
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-xs text-slate-600 mt-0.5">
+                      {s.email || 'ยังไม่ระบุอีเมล'} {s.phone && `· ${s.phone}`}
+                      {s.rooms.length > 0 && ` · ห้องที่ปรึกษา: ${s.rooms.join(', ')}`}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingStaffPwId(isEditingPw ? null : s.id);
+                        setStaffPwDraft('');
+                      }}
+                      className="clay-btn-primary px-3 py-1.5 text-xs font-semibold inline-flex items-center gap-1"
+                    >
+                      <KeyRound className="w-3.5 h-3.5" /> {hasPw ? 'รีเซ็ตรหัส' : 'กำหนดรหัส'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleToggleActive(s.id)}
+                      className="clay-btn-soft px-3 py-1.5 text-xs font-semibold inline-flex items-center gap-1"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5 text-[#4A7C82]" />
+                      {s.active ? 'ปิดใช้งาน' : 'เปิดใช้งาน'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteStaff(s.id)}
+                      className="text-slate-400 hover:text-rose-500 p-1.5"
+                      title="ลบ"
+                      aria-label={`ลบ ${s.name}`}
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
                 </div>
-                <div className="text-xs text-slate-600 mt-0.5">
-                  {s.email || 'ยังไม่ระบุอีเมล'} {s.phone && `· ${s.phone}`}
-                  {s.rooms.length > 0 && ` · ห้องที่ปรึกษา: ${s.rooms.join(', ')}`}
-                </div>
+
+                {isEditingPw && (
+                  <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-white/15">
+                    <input
+                      type="password"
+                      autoComplete="new-password"
+                      value={staffPwDraft}
+                      onChange={(e) => setStaffPwDraft(e.target.value)}
+                      placeholder={`กำหนดรหัสผ่านใหม่ให้ ${s.name} (≥6 ตัว)`}
+                      className="clay-input px-3 py-1.5 text-xs flex-1 min-w-[200px]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleSaveStaffPassword(s)}
+                      className="clay-btn-primary px-3.5 py-1.5 text-xs font-bold"
+                    >
+                      บันทึกรหัสผ่าน
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditingStaffPwId(null)}
+                      className="clay-btn-soft px-3 py-1.5 text-xs font-semibold"
+                    >
+                      ยกเลิก
+                    </button>
+                  </div>
+                )}
               </div>
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => handleToggleActive(s.id)}
-                  className="clay-btn-soft px-3 py-1.5 text-xs font-semibold inline-flex items-center gap-1"
-                >
-                  <CheckCircle2 className="w-3.5 h-3.5 text-[#4A7C82]" />
-                  {s.active ? 'ปิดใช้งาน' : 'เปิดใช้งาน'}
-                </button>
-                <button
-                  onClick={() => handleDeleteStaff(s.id)}
-                  className="text-slate-400 hover:text-rose-600 p-1.5"
-                  title="ลบ"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       </div>
 
-      {/* Add & Delete Students / Parents */}
+      {/* Add, Password-Assign & Delete Students / Parents */}
       <div className="clay-card p-5 space-y-4">
         <h3 className="font-bold text-[#2B3E50] flex items-center gap-2">
-          <UserPlus className="w-4 h-4 text-[#4A7C82]" /> เพิ่ม / ลบ บัญชีนักเรียนและผู้ปกครอง ({students.length} คน)
+          <UserPlus className="w-4 h-4 text-[#4A7C82]" /> จัดการบัญชีและรหัสผ่านนักเรียน / ผู้ปกครอง ({students.length} คน)
         </h3>
         <form
           onSubmit={(e) => {
@@ -434,6 +671,8 @@ export const SysAdminView: React.FC<Props> = ({
           className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5"
         >
           <input
+            id="stu-add-code"
+            name="stuCode"
             type="text"
             required
             value={stuCode}
@@ -442,6 +681,8 @@ export const SysAdminView: React.FC<Props> = ({
             className="clay-input px-3 py-2 text-xs"
           />
           <input
+            id="stu-add-name"
+            name="stuName"
             type="text"
             required
             value={stuName}
@@ -450,6 +691,8 @@ export const SysAdminView: React.FC<Props> = ({
             className="clay-input px-3 py-2 text-xs"
           />
           <select
+            id="stu-add-room"
+            name="stuRoom"
             value={stuRoom}
             onChange={(e) => setStuRoom(e.target.value)}
             className="clay-input px-3 py-2 text-xs"
@@ -459,6 +702,8 @@ export const SysAdminView: React.FC<Props> = ({
             ))}
           </select>
           <input
+            id="stu-add-phone"
+            name="stuPhone"
             type="text"
             value={stuPhone}
             onChange={(e) => setStuPhone(e.target.value)}
@@ -471,43 +716,123 @@ export const SysAdminView: React.FC<Props> = ({
         </form>
 
         <input
+          id="stu-search-manage"
+          name="stuSearch"
           type="search"
           value={stuSearch}
           onChange={(e) => setStuSearch(e.target.value)}
-          placeholder="ค้นหาชื่อหรือรหัสนักเรียนเพื่อลบ..."
+          placeholder="ค้นหาชื่อ รหัส หรือห้องเรียนเพื่อกำหนดรหัสผ่าน / ลบ..."
           className="clay-input w-full px-3 py-2 text-xs"
         />
 
-        <div className="max-h-60 overflow-y-auto space-y-1.5">
+        <div className="max-h-72 overflow-y-auto space-y-1.5">
           {students
             .filter((s) => {
               const q = stuSearch.trim().toLowerCase();
               return !q || s.name.toLowerCase().includes(q) || s.code.includes(q) || s.room.includes(q);
             })
             .slice(0, 30)
-            .map((s) => (
-              <div key={s.id} className="clay-card-light px-3.5 py-2 flex items-center justify-between gap-2 text-xs">
-                <div>
-                  <span className="font-bold text-[#2B3E50]">{s.name}</span>{' '}
-                  <span className="text-slate-500">· รหัส {s.code} · {s.room}</span>
+            .map((s) => {
+              const hasStuPw = Boolean(s.studentPasswordHash && s.studentPasswordSalt);
+              const hasParPw = Boolean(s.parentPasswordHash && s.parentPasswordSalt);
+              const isEditingThis = editingStudentPw?.id === s.id;
+              return (
+                <div key={s.id} className="clay-card-light px-3.5 py-2.5 space-y-2 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-bold text-[#2B3E50]">{s.name}</span>
+                      <span className="text-slate-500">· รหัส {s.code} · {s.room}</span>
+                      <span className={`text-[10px] px-2 py-0.5 rounded-full font-semibold ${hasStuPw ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-700'}`}>
+                        นร.: {hasStuPw ? 'ตั้งแล้ว' : 'ยังไม่ตั้ง'}
+                      </span>
+                      <span className={`text-[10px] px-2 py-0.5 rounded-full font-semibold ${hasParPw ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-700'}`}>
+                        ผปค.: {hasParPw ? 'ตั้งแล้ว' : 'ยังไม่ตั้ง'}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingStudentPw(
+                            isEditingThis && editingStudentPw?.kind === 'student'
+                              ? null
+                              : { id: s.id, kind: 'student' }
+                          );
+                          setStudentPwDraft('');
+                        }}
+                        className="clay-btn-soft px-2.5 py-1 text-[11px] font-semibold"
+                      >
+                        ตั้งรหัส นร.
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingStudentPw(
+                            isEditingThis && editingStudentPw?.kind === 'parent'
+                              ? null
+                              : { id: s.id, kind: 'parent' }
+                          );
+                          setStudentPwDraft('');
+                        }}
+                        className="clay-btn-soft px-2.5 py-1 text-[11px] font-semibold"
+                      >
+                        ตั้งรหัส ผปค.
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onRequestConfirm({
+                            title: 'ยืนยันการลบนักเรียน',
+                            description: `ต้องการลบข้อมูลของ ${s.name} (รหัส ${s.code} · ${s.room}) ออกจากระบบใช่หรือไม่?`,
+                            confirmLabel: 'ลบนักเรียนคนนี้',
+                            danger: true,
+                            onConfirm: () => onDeleteStudent(s.id),
+                          })
+                        }
+                        className="text-rose-400 hover:text-rose-300 p-1 inline-flex items-center gap-1 font-semibold"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" /> ลบ
+                      </button>
+                    </div>
+                  </div>
+
+                  {isEditingThis && editingStudentPw && (
+                    <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-white/15">
+                      <input
+                        type="password"
+                        autoComplete="new-password"
+                        value={studentPwDraft}
+                        onChange={(e) => setStudentPwDraft(e.target.value)}
+                        placeholder={`รหัสผ่านสำหรับ${editingStudentPw.kind === 'student' ? 'นักเรียน' : 'ผู้ปกครอง'} (≥6 ตัว)`}
+                        className="clay-input px-3 py-1.5 text-xs flex-1 min-w-[200px]"
+                      />
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (studentPwDraft.length < 6) {
+                            onNotify?.('รหัสผ่านต้องมีความยาวอย่างน้อย 6 ตัวอักษร', 'warning');
+                            return;
+                          }
+                          await onSetStudentPassword(s.id, editingStudentPw.kind, studentPwDraft);
+                          setEditingStudentPw(null);
+                          setStudentPwDraft('');
+                        }}
+                        className="clay-btn-primary px-3 py-1.5 text-xs font-bold"
+                      >
+                        บันทึก
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingStudentPw(null)}
+                        className="clay-btn-soft px-2.5 py-1.5 text-xs font-semibold"
+                      >
+                        ยกเลิก
+                      </button>
+                    </div>
+                  )}
                 </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onRequestConfirm({
-                      title: 'ยืนยันการลบนักเรียน',
-                      description: `ต้องการลบข้อมูลของ ${s.name} (รหัส ${s.code} · ${s.room}) ออกจากระบบใช่หรือไม่?`,
-                      confirmLabel: 'ลบนักเรียนคนนี้',
-                      danger: true,
-                      onConfirm: () => onDeleteStudent(s.id),
-                    })
-                  }
-                  className="text-rose-400 hover:text-rose-300 p-1 inline-flex items-center gap-1 font-semibold"
-                >
-                  <Trash2 className="w-3.5 h-3.5" /> ลบ
-                </button>
-              </div>
-            ))}
+              );
+            })}
         </div>
       </div>
     </div>

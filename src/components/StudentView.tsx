@@ -7,6 +7,7 @@ interface Props {
   student: Student;
   allStudents: Student[];
   onSwitchStudent: (code: string) => void;
+  locked?: boolean;
   config: RiskConfig;
   onToggleGoal: (goalIdx: number, done: boolean) => void;
   onSendAsk: (category: string, text: string, visibility: 'private' | 'team') => void;
@@ -21,6 +22,7 @@ export const StudentView: React.FC<Props> = ({
   student,
   allStudents,
   onSwitchStudent,
+  locked = false,
   config,
   onToggleGoal,
   onSendAsk,
@@ -54,29 +56,33 @@ export const StudentView: React.FC<Props> = ({
 
   return (
     <div className="space-y-5 max-w-2xl mx-auto">
-      {/* Student Login / Switcher Bar */}
-      <div className="clay-card-light p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-        <span className="font-semibold text-[#2B3E50]">เข้าดูข้อมูลด้วยเลขประจำตัวนักเรียน:</span>
-        <div className="flex gap-2">
-          <input
-            type="text"
-            value={loginCode}
-            onChange={(e) => setLoginCode(e.target.value)}
-            placeholder="กรอกรหัสนักเรียน"
-            className="clay-input px-3 py-1.5 text-xs w-36"
-          />
-          <button
-            type="button"
-            onClick={() => {
-              const found = allStudents.find((s) => s.code === loginCode.trim());
-              if (found) onSwitchStudent(found.code);
-            }}
-            className="clay-btn-primary px-3.5 py-1.5 text-xs font-semibold"
-          >
-            เปิดดูข้อมูลของฉัน
-          </button>
+      {/* Student Switcher Bar (hidden when locked to authenticated student session) */}
+      {!locked && (
+        <div className="clay-card-light p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="font-semibold text-[#2B3E50]">เข้าดูข้อมูลด้วยเลขประจำตัวนักเรียน:</span>
+          <div className="flex gap-2">
+            <input
+              id="student-code-switch"
+              name="studentCodeSwitch"
+              type="text"
+              value={loginCode}
+              onChange={(e) => setLoginCode(e.target.value)}
+              placeholder="กรอกรหัสนักเรียน"
+              className="clay-input px-3 py-1.5 text-xs w-36"
+            />
+            <button
+              type="button"
+              onClick={() => {
+                const found = allStudents.find((s) => s.code === loginCode.trim());
+                if (found) onSwitchStudent(found.code);
+              }}
+              className="clay-btn-primary px-3.5 py-1.5 text-xs font-semibold"
+            >
+              เปิดดูข้อมูลของฉัน
+            </button>
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Manual Carousel (3 Slides: Progress, Weekly Next Steps, Badges — No Auto-Play) */}
       <div className="clay-card p-5 space-y-3">

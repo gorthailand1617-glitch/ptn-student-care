@@ -173,13 +173,26 @@ export const UserGuideModal: React.FC<Props> = ({ open, currentRole, onClose }) 
     if (open) setSelectedRole(currentRole);
   }, [open, currentRole]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   const guide = GUIDES[selectedRole];
 
   return (
-    <div className="fixed inset-0 z-[75] flex items-center justify-center bg-slate-950/70 backdrop-blur-xs p-3 sm:p-5">
-      <div className="w-full max-w-2xl max-h-[90vh] flex flex-col clay-card overflow-hidden">
+    <div
+      className="fixed inset-0 z-[75] flex items-center justify-center bg-slate-950/70 backdrop-blur-xs p-3 sm:p-5"
+      role="dialog"
+      aria-modal="true"
+    >
+      <div className="w-full max-w-2xl max-h-[90vh] flex flex-col clay-modal rounded-3xl overflow-hidden">
         {/* Header */}
         <div className="p-5 border-b border-white/15 flex items-start justify-between gap-3">
           <div>

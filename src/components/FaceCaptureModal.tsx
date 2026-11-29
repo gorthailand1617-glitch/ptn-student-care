@@ -32,7 +32,7 @@ export const FaceCaptureModal: React.FC<Props> = ({
   const [cameraError, setCameraError] = useState('');
   const [previewUrl, setPreviewUrl] = useState<string>('');
   const [previewSource, setPreviewSource] = useState<PhotoSource>('face_scan');
-  const [consentChecked, setConsentChecked] = useState(true);
+  const [consentChecked, setConsentChecked] = useState(false);
   const [saving, setSaving] = useState(false);
 
   const stopCamera = () => {
@@ -86,6 +86,11 @@ export const FaceCaptureModal: React.FC<Props> = ({
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (!file.type.startsWith('image/') || file.size > 5 * 1024 * 1024) {
+      setCameraError('กรุณาเลือกไฟล์รูปภาพที่มีขนาดไม่เกิน 5 MB');
+      e.target.value = '';
+      return;
+    }
     stopCamera();
     const compressed = await compressProfileImageFile(file);
     setPreviewUrl(compressed);
@@ -105,8 +110,12 @@ export const FaceCaptureModal: React.FC<Props> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-[65] flex items-center justify-center bg-slate-900/65 backdrop-blur-xs p-4">
-      <div className="w-full max-w-md rounded-3xl bg-[#ECF3F7] p-6 shadow-2xl border border-white space-y-4">
+    <div
+      className="fixed inset-0 z-[65] flex items-center justify-center bg-slate-950/70 backdrop-blur-xs p-4"
+      role="dialog"
+      aria-modal="true"
+    >
+      <div className="w-full max-w-md rounded-3xl clay-modal p-6 shadow-2xl space-y-4">
         <div className="flex items-start justify-between gap-2">
           <div>
             <h3 className="text-base sm:text-lg font-bold text-[#2B3E50]">{title}</h3>

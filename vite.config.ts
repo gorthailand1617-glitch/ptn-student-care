@@ -40,7 +40,7 @@ export default defineConfig({
         manualChunks: {
           vendor_react: ['react', 'react-dom', 'lucide-react'],
           vendor_charts: ['recharts'],
-          vendor_export: ['xlsx', 'jspdf', 'html2canvas'],
+          vendor_export: ['exceljs', 'jspdf', 'html2canvas'],
           vendor_firebase: ['firebase/app', 'firebase/auth', 'firebase/firestore', 'firebase/storage'],
         },
       },

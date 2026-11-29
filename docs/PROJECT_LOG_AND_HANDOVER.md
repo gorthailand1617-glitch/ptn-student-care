@@ -37,8 +37,8 @@
 - **Seamless Handover & Risk Map** (`src/components/RiskMapView.tsx`): แผนที่รวมบ้านนักเรียนกลุ่มเสี่ยง (OpenStreetMap), ปุ่มนำทาง Google Maps (`dir/?api=1&destination=lat,lng`), การ์ด **Handover Brief** (บันทึกฝากถึงครูคนใหม่ + ปุ่มโทรด่วน `tel:`) และเมนู **โอนย้ายครูที่ปรึกษา (Bulk/Individual Reassignment)**
 - **Student & Guardian Photo Profiles** (`src/components/FaceCaptureModal.tsx`, `src/utils/imageCompressor.ts`): WebRTC Face Capture พร้อมกรอบวงรี + PDPA Consent, บีบอัด 400×400 px WebP/JPEG, **Bulk Photo Upload** จับคู่ชื่อไฟล์กับรหัสนักเรียนอัตโนมัติ และ Avatar ในตาราง
 
-### ระยะที่ 5: ข้อมูลจริงตามคำสั่งที่ 56/2569 & Production Launch (v3.0)
-- นำเข้ารายชื่อครูที่ปรึกษาจริงทั้ง 18 ห้อง (รองรับครู 2 ท่านต่อห้อง) และชื่อผู้อำนวยการโรงเรียน **`นางสาวสิริลักษณ์ พรสุวรรณ์`** (`src/data/advisors.ts`)
+### ระยะที่ 5: ข้อมูลจริงตามโครงสร้าง 18 ห้อง & Production Security Hardening (v3.0)
+- รองรับโครงสร้างครูที่ปรึกษา 18 ห้อง (รองรับครูหลายท่านต่อห้อง) และข้อมูลผู้ลงนามในรายงานราชการ (`src/data/advisors.ts`)
 - เพิ่ม **Firebase Auth / School SSO (`LoginModal.tsx`)**, **SGS / ปพ.5 5-Row Import Preview**, **Notification Bell**, **LINE LIFF Deep-Link (`?role=parent&code=...`)**, **Anonymized Research CSV Export**, และ **1-Click Firestore Seed**
 - ปรับแก้ชื่อสังกัดเป็น **"องค์การบริหารส่วนจังหวัดขอนแก่น"**, เปลี่ยน **"OBEC CARE"** เป็น **"PTN CARE"**, เพิ่มตัวเลข + Legend บนกราฟวงกลม, และทำให้ **"สาเหตุที่พบบ่อย"** คลิกดูรายชื่อและเปิด Care Timeline ต่อได้ทันที
 - Deploy ขึ้น **Vercel Production** สำเร็จเรียบร้อย

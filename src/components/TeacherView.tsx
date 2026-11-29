@@ -19,6 +19,7 @@ import {
 import { ImportSummary, RiskConfig, Student, TeacherStaff } from '../types';
 import {
   addDaysISO,
+  buildSafeGoogleMapsUrl,
   countOtherScreeningSignals,
   getEffectiveRisk,
   getGraduationCriteria,
@@ -44,6 +45,7 @@ interface Props {
   students: Student[];
   staff: TeacherStaff[];
   activeStaffId: string;
+  lockedStaffId?: string;
   onChangeActiveStaff: (id: string) => void;
   config: RiskConfig;
   onSelectStudent: (s: Student, initialTab?: StudentSheetTab) => void;
@@ -52,15 +54,18 @@ interface Props {
   onTogglePlanDone: (studentId: string, planId: string, done: boolean) => void;
   onImportStudents: (nextStudents: Student[], summary: ImportSummary, sourceLabel: string) => void;
   onLoadRealSeed: () => void;
+  onNotify?: (msg: string, variant?: 'success' | 'info' | 'warning') => void;
 }
 
 const PAGE_SIZE = 15;
+const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
 
 export const TeacherView: React.FC<Props> = ({
   tab,
   students,
   staff,
   activeStaffId,
+  lockedStaffId,
   onChangeActiveStaff,
   config,
   onSelectStudent,
@@ -69,6 +74,7 @@ export const TeacherView: React.FC<Props> = ({
   onTogglePlanDone,
   onImportStudents,
   onLoadRealSeed,
+  onNotify,
 }) => {
   const [query, setQuery] = useState('');
   const [roomFilter, setRoomFilter] = useState('');
@@ -81,9 +87,10 @@ export const TeacherView: React.FC<Props> = ({
   const [bulkPhotoSummary, setBulkPhotoSummary] = useState<{ matched: number; unmatched: string[] } | null>(null);
   const [isImporting, setIsImporting] = useState(false);
 
+  const effectiveStaffId = lockedStaffId || activeStaffId;
   const activeStaff = useMemo(
-    () => staff.find((st) => st.id === activeStaffId) || null,
-    [staff, activeStaffId]
+    () => staff.find((st) => st.id === effectiveStaffId) || null,
+    [staff, effectiveStaffId]
   );
 
   const scopedStudents = useMemo(() => {
@@ -159,13 +166,19 @@ export const TeacherView: React.FC<Props> = ({
   const handleExcelFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (file.size > MAX_UPLOAD_BYTES) {
+      onNotify?.('ไฟล์ Excel ต้องมีขนาดไม่เกิน 5 MB', 'warning');
+      e.target.value = '';
+      return;
+    }
     setIsImporting(true);
     try {
       const buffer = await file.arrayBuffer();
-      await new Promise((r) => setTimeout(r, 450)); // Smooth skeleton feedback
-      const { students: next, summary } = parseSchoolRosterWorkbook(buffer, students);
+      const { students: next, summary } = await parseSchoolRosterWorkbook(buffer, students);
       setImportSummary(summary);
       onImportStudents(next, summary, `นำเข้าไฟล์ Excel (${file.name})`);
+    } catch {
+      onNotify?.('ไม่สามารถอ่านไฟล์ Excel นี้ได้ กรุณาตรวจสอบรูปแบบไฟล์ .xlsx', 'warning');
     } finally {
       setIsImporting(false);
       e.target.value = '';
@@ -175,7 +188,7 @@ export const TeacherView: React.FC<Props> = ({
   const handleCsvImport = async () => {
     if (!csvText.trim()) return;
     setIsImporting(true);
-    await new Promise((r) => setTimeout(r, 350));
+    await new Promise((r) => setTimeout(r, 250));
     const { students: next, summary } = parseWeeklyAcademicCSV(csvText, students);
     setImportSummary(summary);
     onImportStudents(next, summary, 'อัปเดตผลการเรียน/เวลาเรียนรายสัปดาห์ (CSV)');
@@ -193,6 +206,10 @@ export const TeacherView: React.FC<Props> = ({
       const unmatched: string[] = [];
 
       for (const file of files) {
+        if (file.size > MAX_UPLOAD_BYTES || !file.type.startsWith('image/')) {
+          unmatched.push(file.name);
+          continue;
+        }
         const baseName = file.name.replace(/\.[^.]+$/, '').trim();
         const target = codeMap.get(baseName);
         if (!target) {
@@ -324,7 +341,9 @@ export const TeacherView: React.FC<Props> = ({
               นำเข้าและอัปเดตข้อมูล
             </button>
             <button
-              onClick={() => downloadWeeklyTemplateExcel(students[0])}
+              onClick={() => {
+                void downloadWeeklyTemplateExcel(students[0]);
+              }}
               className="clay-btn-soft px-4 py-2 text-xs font-semibold inline-flex items-center gap-1"
             >
               <Download className="w-3.5 h-3.5 text-[#4A7C82]" /> ดาวน์โหลดเทมเพลต Excel 12 คอลัมน์ (SGS/ปพ.5)
@@ -436,9 +455,9 @@ export const TeacherView: React.FC<Props> = ({
                     <div className="text-slate-600 mt-0.5">
                       {visit.date} · ผู้ติดต่อ: {visit.contactName} {visit.needs && `· ${visit.needs}`}
                     </div>
-                    {visit.location && (
+                    {buildSafeGoogleMapsUrl(visit.location, 'q') && (
                       <a
-                        href={`https://www.google.com/maps?q=${visit.location.lat},${visit.location.lng}`}
+                        href={buildSafeGoogleMapsUrl(visit.location, 'q')!}
                         target="_blank"
                         rel="noreferrer"
                         className="inline-flex items-center gap-1 text-[#4A7C82] font-semibold mt-1 hover:underline"
@@ -462,33 +481,47 @@ export const TeacherView: React.FC<Props> = ({
   // Tab 0: Data Table + Pagination + Dropdown Menu
   return (
     <div className="space-y-5">
-      {/* Room Scoping Bar */}
+      {/* Room Scoping Bar (locked when logged in as a specific homeroom/staff user) */}
       <div className="clay-card-light px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
         <span className="font-semibold text-[#2B3E50]">มุมมองครูผู้ใช้งาน (Room Scoping):</span>
-        <select
-          value={activeStaffId}
-          onChange={(e) => {
-            onChangeActiveStaff(e.target.value);
-            setRoomFilter('');
-            setPage(1);
-          }}
-          className="clay-input px-3 py-1.5 text-xs font-semibold"
-        >
-          <option value="">ครูแนะแนว / ดูทุกห้อง ({students.length} คน)</option>
-          {staff
-            .filter((st) => st.active)
-            .map((st) => (
-              <option key={st.id} value={st.id}>
-                {st.name} (
-                {st.staffRole === 'homeroom'
-                  ? `ประจำชั้น ${st.rooms.join(', ') || 'ทุกห้อง'}`
-                  : st.staffRole === 'case_manager'
-                  ? 'ผู้ดูแลเคส'
-                  : 'แนะแนว'}
-                )
-              </option>
-            ))}
-        </select>
+        {lockedStaffId && activeStaff ? (
+          <span className="px-3 py-1.5 rounded-full bg-[#4A7C82]/20 font-semibold text-[#2B3E50]">
+            {activeStaff.name} (
+            {activeStaff.staffRole === 'homeroom'
+              ? `ประจำชั้น ${activeStaff.rooms.join(', ') || 'ทุกห้อง'}`
+              : activeStaff.staffRole === 'case_manager'
+              ? 'ผู้ดูแลเคส'
+              : 'แนะแนว'}
+            ) · {scopedStudents.length} คน
+          </span>
+        ) : (
+          <select
+            id="teacher-room-scope"
+            name="teacherRoomScope"
+            value={activeStaffId}
+            onChange={(e) => {
+              onChangeActiveStaff(e.target.value);
+              setRoomFilter('');
+              setPage(1);
+            }}
+            className="clay-input px-3 py-1.5 text-xs font-semibold"
+          >
+            <option value="">ครูแนะแนว / ดูทุกห้อง ({students.length} คน)</option>
+            {staff
+              .filter((st) => st.active)
+              .map((st) => (
+                <option key={st.id} value={st.id}>
+                  {st.name} (
+                  {st.staffRole === 'homeroom'
+                    ? `ประจำชั้น ${st.rooms.join(', ') || 'ทุกห้อง'}`
+                    : st.staffRole === 'case_manager'
+                    ? 'ผู้ดูแลเคส'
+                    : 'แนะแนว'}
+                  )
+                </option>
+              ))}
+          </select>
+        )}
       </div>
 
       {(planAlerts.overdue > 0 || planAlerts.dueSoon > 0) && (
@@ -665,7 +698,7 @@ export const TeacherView: React.FC<Props> = ({
                       </td>
                       <td className="p-3 hidden sm:table-cell font-medium text-slate-700">{s.room}</td>
                       <td className="p-3">
-                        <span className={`inline-block text-[11px] font-bold px-2.5 py-0.5 rounded-full ${badgeClass}`}>
+                        <span className={`inline-block whitespace-nowrap text-[11px] font-bold px-2.5 py-0.5 rounded-full ${badgeClass}`}>
                           {s.skipReason ? 'ข้ามเตือน' : RISK_LABELS[risk]}
                         </span>
                       </td>

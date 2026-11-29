@@ -7,6 +7,7 @@ interface Props {
   student: Student;
   childrenList: Student[];
   onSwitchChild: (code: string) => void;
+  authenticatedParent?: boolean;
   config: RiskConfig;
   onUpdate: (updated: Student, auditAction?: string) => void;
 }
@@ -15,6 +16,7 @@ export const ParentView: React.FC<Props> = ({
   student,
   childrenList,
   onSwitchChild,
+  authenticatedParent = false,
   config,
   onUpdate,
 }) => {
@@ -38,8 +40,8 @@ export const ParentView: React.FC<Props> = ({
     }
   };
 
-  // Step 1: Verification Gate
-  if (!student.parentVerified) {
+  // Step 1: Verification Gate (skipped if already authenticated with Admin-set Parent Password)
+  if (!authenticatedParent && !student.parentVerified) {
     return (
       <div className="max-w-xl mx-auto clay-card p-6 space-y-4">
         <div className="flex items-center gap-2 text-[#2B3E50]">
@@ -51,23 +53,31 @@ export const ParentView: React.FC<Props> = ({
         </p>
         <form onSubmit={handleVerify} className="space-y-3">
           <div>
-            <label className="block text-sm font-semibold text-[#2B3E50] mb-1">เลขประจำตัวนักเรียน</label>
+            <label htmlFor="parent-verify-code" className="block text-sm font-semibold text-[#2B3E50] mb-1">
+              เลขประจำตัวนักเรียน
+            </label>
             <input
+              id="parent-verify-code"
+              name="studentCode"
               type="text"
               value={codeInput}
               onChange={(e) => setCodeInput(e.target.value)}
-              placeholder={`เช่น ${student.code}`}
+              placeholder="กรอกเลขประจำตัวนักเรียน"
               className="clay-input w-full px-4 py-3"
             />
           </div>
           <div>
-            <label className="block text-sm font-semibold text-[#2B3E50] mb-1">เลขท้าย 4 ตัวของเบอร์โทรที่ลงทะเบียน</label>
+            <label htmlFor="parent-verify-tel4" className="block text-sm font-semibold text-[#2B3E50] mb-1">
+              เลขท้าย 4 ตัวของเบอร์โทรที่ลงทะเบียน
+            </label>
             <input
+              id="parent-verify-tel4"
+              name="tel4"
               type="text"
               maxLength={4}
               value={tel4Input}
               onChange={(e) => setTel4Input(e.target.value)}
-              placeholder={`เช่น ${student.tel4}`}
+              placeholder="กรอกเลขท้าย 4 ตัว"
               className="clay-input w-full px-4 py-3"
             />
           </div>
@@ -76,9 +86,6 @@ export const ParentView: React.FC<Props> = ({
             ยืนยันตัวตนเพื่อเปิดอ่าน
           </button>
         </form>
-        <p className="text-xs text-slate-500">
-          ตัวอย่างสำหรับทดสอบ Demo: รหัสนักเรียน <b>{student.code}</b> · เลขท้าย 4 ตัว <b>{student.tel4}</b>
-        </p>
       </div>
     );
   }

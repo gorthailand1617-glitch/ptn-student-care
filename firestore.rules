@@ -22,17 +22,26 @@ service cloud.firestore {
       return isSignedIn() && (userRole() in ['teacher', 'counselor', 'case_manager']);
     }
 
+    function hasRoomAccess(room) {
+      return (request.auth.token.rooms is list && room in request.auth.token.rooms)
+        || request.auth.token.room == room;
+    }
+
     function isAdvisorOrCaseManager(studentId) {
       let stu = get(/databases/$(database)/documents/students/$(studentId)).data;
       return isTeacher() &&
-        (request.auth.token.room == stu.room
+        (hasRoomAccess(stu.room)
          || request.auth.uid == stu.assignedCaseManagerId
          || userRole() == 'counselor');
     }
 
-    // Staff & School Configuration (System Admin only for writes)
+    function isOwnerStudent(studentId) {
+      return isSignedIn() && request.auth.token.studentCode == studentId;
+    }
+
+    // Staff directory (restricted to Staff & Admins only — never readable by students/parents)
     match /staff/{staffId} {
-      allow read: if isSignedIn();
+      allow read: if isAdmin() || isTeacher();
       allow write: if isSysAdmin();
     }
 
@@ -41,17 +50,28 @@ service cloud.firestore {
       allow write: if isSysAdmin();
     }
 
-    // Core student academic & graduation readiness records
+    // Core student academic & graduation readiness records (room-scoped for teachers)
     match /students/{studentId} {
-      allow read: if isAdmin() || isTeacher()
-        || (isSignedIn() && request.auth.token.studentCode == studentId);
-      allow create, update: if isAdmin() || isTeacher();
+      allow read: if isAdmin() || isAdvisorOrCaseManager(studentId) || isOwnerStudent(studentId);
+      allow create: if isAdmin() || (isTeacher() && hasRoomAccess(request.resource.data.room));
+      allow update: if isAdmin()
+        || (isAdvisorOrCaseManager(studentId)
+            && !request.resource.data.diff(resource.data).affectedKeys()
+                 .hasAny(['room', 'assignedCaseManagerId', 'parentConsent']));
       allow delete: if isSysAdmin();
 
-      // Sensitive PDPA subcollection: 7-domain screening, 9S, private student help requests
-      // Strictly locked to homeroom advisor, assigned case manager, and counselor (even sysadmin/admin cannot read raw text)
+      // Sensitive PDPA subcollection: 7-domain screening, 9S, LINE user bindings
+      // Strictly locked to homeroom advisor, assigned case manager, and counselor
       match /sensitive/{docId} {
         allow read, write: if isAdvisorOrCaseManager(studentId);
+      }
+
+      // Private student help requests (owner student can create/read; advisor/counselor can read/reply)
+      match /asks/{askId} {
+        allow read: if isOwnerStudent(studentId) || isAdvisorOrCaseManager(studentId);
+        allow create: if isOwnerStudent(studentId);
+        allow update: if isAdvisorOrCaseManager(studentId);
+        allow delete: if false;
       }
 
       match /visits/{visitId} {
@@ -59,22 +79,25 @@ service cloud.firestore {
       }
 
       match /plans/{planId} {
-        allow read: if isAdmin() || isTeacher()
-          || (isSignedIn() && request.auth.token.studentCode == studentId);
-        allow create, update: if isAdmin() || isTeacher();
-        allow delete: if isTeacher();
+        allow read: if isAdmin() || isAdvisorOrCaseManager(studentId) || isOwnerStudent(studentId);
+        allow create, update, delete: if isAdmin() || isAdvisorOrCaseManager(studentId);
       }
     }
 
     match /settings/{settingId} {
-      allow read: if isSignedIn();
+      allow read: if isAdmin() || isTeacher();
       allow write: if isAdmin();
     }
 
-    // Immutable PDPA Audit Logs (append-only)
+    // Immutable PDPA Audit Logs (append-only, strict schema, actor uid & role claim match)
     match /auditLogs/{logId} {
       allow read: if isAdmin();
-      allow create: if isSignedIn();
+      allow create: if isSignedIn()
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.role == request.auth.token.role
+        && request.resource.data.keys().hasOnly(['uid', 'role', 'roleLabel', 'action', 'timestamp'])
+        && request.resource.data.action is string
+        && request.resource.data.action.size() <= 500;
       allow update, delete: if false;
     }
   }

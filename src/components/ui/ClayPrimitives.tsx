@@ -90,14 +90,27 @@ export const ConfirmDialog: React.FC<{
   state: ConfirmDialogState | null;
   onClose: () => void;
 }> = ({ state, onClose }) => {
+  useEffect(() => {
+    if (!state || !state.open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [state, onClose]);
+
   if (!state || !state.open) return null;
   return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
-      <div className="w-full max-w-md rounded-3xl bg-[#ECF3F7] p-6 shadow-2xl border border-white space-y-4">
+    <div
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/70 backdrop-blur-xs p-4"
+      role="dialog"
+      aria-modal="true"
+    >
+      <div className="w-full max-w-md rounded-3xl clay-modal p-6 shadow-2xl space-y-4">
         <div className="flex items-start gap-3">
           <div
             className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${
-              state.danger ? 'bg-rose-100 text-rose-600' : 'bg-[#92C2C2]/40 text-[#4A7C82]'
+              state.danger ? 'bg-rose-500/20 text-rose-400' : 'bg-[#22D3EE]/20 text-[#22D3EE]'
             }`}
           >
             <AlertTriangle className="w-5 h-5" />
@@ -108,10 +121,11 @@ export const ConfirmDialog: React.FC<{
           </div>
         </div>
         <div className="flex justify-end gap-2 pt-2">
-          <button onClick={onClose} className="clay-btn-soft px-4 py-2 text-xs font-semibold">
+          <button type="button" onClick={onClose} className="clay-btn-soft px-4 py-2 text-xs font-semibold">
             ยกเลิก
           </button>
           <button
+            type="button"
             onClick={() => {
               state.onConfirm();
               onClose();
@@ -157,11 +171,11 @@ export const ClayAccordion: React.FC<{
       {items.map((item) => {
         const isOpen = openIds.includes(item.id);
         return (
-          <div key={item.id} className="rounded-2xl bg-white/75 border border-white/80 overflow-hidden shadow-xs">
+          <div key={item.id} className="rounded-2xl clay-card-light overflow-hidden shadow-xs">
             <button
               type="button"
               onClick={() => toggle(item.id)}
-              className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-white/60 transition"
+              className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-white/10 transition"
             >
               <div className="min-w-0">
                 <div className="text-xs sm:text-sm font-bold text-[#2B3E50]">{item.title}</div>
@@ -174,7 +188,7 @@ export const ClayAccordion: React.FC<{
               />
             </button>
             {isOpen && (
-              <div className="px-3.5 pb-3 pt-1 border-t border-slate-200/60 text-xs text-slate-700">
+              <div className="px-3.5 pb-3 pt-1 border-t border-white/15 text-xs text-slate-700">
                 {item.content}
               </div>
             )}
@@ -215,7 +229,7 @@ export const RowActionDropdown: React.FC<{ actions: DropdownAction[] }> = ({ act
         <MoreHorizontal className="w-4 h-4" />
       </button>
       {open && (
-        <div className="absolute right-0 mt-1.5 w-48 rounded-2xl bg-[#ECF3F7] border border-white shadow-xl py-1.5 z-30">
+        <div className="absolute right-0 mt-1.5 w-48 rounded-2xl clay-modal shadow-xl py-1.5 z-30">
           {actions.map((act) => (
             <button
               key={act.label}
@@ -224,7 +238,7 @@ export const RowActionDropdown: React.FC<{ actions: DropdownAction[] }> = ({ act
                 setOpen(false);
                 act.onClick();
               }}
-              className="w-full px-3.5 py-2 text-left text-xs font-semibold text-[#2B3E50] hover:bg-[#D5E4EC] flex items-center gap-2 transition"
+              className="w-full px-3.5 py-2 text-left text-xs font-semibold text-[#2B3E50] hover:bg-white/15 flex items-center gap-2 transition"
             >
               {act.icon}
               <span>{act.label}</span>

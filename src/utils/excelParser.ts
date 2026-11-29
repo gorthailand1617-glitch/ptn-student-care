@@ -1,7 +1,67 @@
-import * as XLSX from 'xlsx';
+import ExcelJS from 'exceljs';
 import { ImportSummary, RiskConfig, SchoolProfile, Student } from '../types';
 import { getEffectiveRisk, getGraduationCriteria, RISK_LABELS } from './riskEngine';
 import { formatAdvisorsForRoom, getAdvisorsForRoom } from '../data/advisors';
+
+export function escapeHtml(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export function sanitizeSpreadsheetCell(value: unknown): string | number {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : 0;
+  }
+  const str = String(value ?? '');
+  if (/^[=+\-@\t\r]/.test(str)) {
+    return `'${str}`;
+  }
+  return str;
+}
+
+export function escapeCsvField(value: unknown): string {
+  const safe = String(sanitizeSpreadsheetCell(value));
+  if (/[",\r\n]/.test(safe)) {
+    return `"${safe.replace(/"/g, '""')}"`;
+  }
+  return safe;
+}
+
+function triggerBlobDownload(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function openHtmlReportWindow(html: string) {
+  const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  window.open(url, '_blank', 'noopener,noreferrer,width=940,height=740');
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+function cellValueToString(val: ExcelJS.CellValue): string {
+  if (val === null || val === undefined) return '';
+  if (typeof val === 'object') {
+    if ('richText' in val && Array.isArray(val.richText)) {
+      return val.richText.map((r) => r.text).join('');
+    }
+    if ('result' in val && val.result !== undefined) {
+      return String(val.result);
+    }
+    if ('text' in val && val.text !== undefined) {
+      return String(val.text);
+    }
+  }
+  return String(val);
+}
 
 export function normalizeRoomName(sheetName: string): string {
   const trimmed = sheetName.trim();
@@ -47,11 +107,13 @@ function buildDefaultStudentRecord(no: number, code: string, name: string, room:
   };
 }
 
-export function parseSchoolRosterWorkbook(
+export async function parseSchoolRosterWorkbook(
   buffer: ArrayBuffer,
   existingStudents: Student[]
-): { students: Student[]; summary: ImportSummary } {
-  const workbook = XLSX.read(buffer, { type: 'array' });
+): Promise<{ students: Student[]; summary: ImportSummary }> {
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(buffer);
+
   const map = new Map<string, Student>();
   existingStudents.forEach((s) => map.set(s.code, { ...s }));
 
@@ -61,16 +123,19 @@ export function parseSchoolRosterWorkbook(
   const roomsImported = new Set<string>();
   const errors: string[] = [];
 
-  workbook.SheetNames.forEach((sheetName) => {
-    const cleanSheet = sheetName.trim();
+  workbook.worksheets.forEach((sheet) => {
+    const cleanSheet = sheet.name.trim();
     if (cleanSheet === 'รวม' || cleanSheet.toLowerCase().includes('summary')) {
       return;
     }
 
-    const sheet = workbook.Sheets[sheetName];
-    const rows = XLSX.utils.sheet_to_json<(string | number | null | undefined)[]>(sheet, {
-      header: 1,
-      defval: '',
+    const rows: string[][] = [];
+    sheet.eachRow({ includeEmpty: false }, (row) => {
+      const vals: string[] = [];
+      for (let col = 1; col <= Math.max(3, row.cellCount); col++) {
+        vals.push(cellValueToString(row.getCell(col).value).trim());
+      }
+      rows.push(vals);
     });
 
     const roomName = normalizeRoomName(cleanSheet);
@@ -78,7 +143,7 @@ export function parseSchoolRosterWorkbook(
 
     let startRow = 4;
     for (let r = 0; r < Math.min(8, rows.length); r++) {
-      const rowText = (rows[r] || []).map((c) => String(c ?? '').trim()).join(' ');
+      const rowText = (rows[r] || []).join(' ');
       if (rowText.includes('เลขประจำตัว') || rowText.includes('ชื่อ')) {
         startRow = r + 1;
         break;
@@ -89,9 +154,9 @@ export function parseSchoolRosterWorkbook(
       const row = rows[r];
       if (!row || row.length < 3) continue;
 
-      const noVal = Number(String(row[0] ?? '').trim());
-      const code = String(row[1] ?? '').trim().replace(/\.0$/, '');
-      const fullName = String(row[2] ?? '').trim().replace(/\s+/g, ' ');
+      const noVal = Number(row[0] ?? '');
+      const code = (row[1] ?? '').replace(/\.0$/, '');
+      const fullName = (row[2] ?? '').replace(/\s+/g, ' ').trim();
 
       if (!code || !fullName || !/^\d{3,}$/.test(code)) {
         if (code || fullName) skipped++;
@@ -173,12 +238,19 @@ export function parseWeeklyAcademicCSV(
     const tr = Number(trStr);
 
     const rowErrors: string[] = [];
-    if (!code) rowErrors.push('ไม่มีรหัสนักเรียน');
+    if (!code || !/^[A-Za-z0-9_-]{3,32}$/.test(code)) rowErrors.push('รหัสนักเรียนไม่ถูกต้อง');
     if (!name) rowErrors.push('ไม่มีชื่อ');
     if (!room) rowErrors.push('ไม่มีห้อง');
-    if (isNaN(att) || att < 0 || att > 100) rowErrors.push('เวลาเรียนต้อง 0-100');
-    if (isNaN(crEarn) || isNaN(crReq) || crEarn > crReq) rowErrors.push('หน่วยกิตไม่ถูกต้อง');
+    if (!Number.isFinite(att) || att < 0 || att > 100) rowErrors.push('เวลาเรียนต้อง 0-100');
+    if (!Number.isFinite(crEarn) || !Number.isFinite(crReq) || crEarn < 0 || crReq <= 0 || crEarn > crReq) {
+      rowErrors.push('หน่วยกิตไม่ถูกต้อง');
+    }
+    if (!Number.isFinite(owe) || owe < 0) rowErrors.push('จำนวนวิชาค้างต้อง ≥ 0');
+    if (!Number.isFinite(low) || low < 0) rowErrors.push('จำนวนวิชาเวลาเรียนต่ำต้อง ≥ 0');
+    if (!Number.isFinite(act) || act < 0 || act > 3) rowErrors.push('กิจกรรมต้อง 0-3');
     if (rw !== 'ผ่าน' && rw !== 'ปรับปรุง') rowErrors.push('อ่านคิดเขียนต้องเป็น ผ่าน หรือ ปรับปรุง');
+    if (sup !== 0 && sup !== 1) rowErrors.push('สิทธิ์สนับสนุนต้องเป็น 0 หรือ 1');
+    if (tr !== 0 && tr !== 1) rowErrors.push('รอยต่อชั้นต้องเป็น 0 หรือ 1');
 
     if (rowErrors.length > 0) {
       errors.push(`แถว ${idx + 1}: ${rowErrors.join(', ')}`);
@@ -236,74 +308,97 @@ export const WEEKLY_CSV_HEADER =
 /**
  * 1-Click Download 12-Column Weekly Update Excel Template (SGS/ปพ.5 compatible)
  */
-export function downloadWeeklyTemplateExcel(sampleStudent?: Student) {
-  const rows = [
-    [
-      'รหัส',
-      'ชื่อ',
-      'ห้อง',
-      'เวลาเรียน%',
-      'หน่วยกิตผ่าน',
-      'หน่วยกิตทั้งหมด',
-      'วิชาค้าง',
-      'วิชาเวลาต่ำกว่าเกณฑ์',
-      'กิจกรรม(0-3)',
-      'อ่านคิดเขียน(ผ่าน/ปรับปรุง)',
-      'สิทธิ์สนับสนุน(0/1)',
-      'รอยต่อชั้น(0/1)',
-    ],
-    [
-      sampleStudent?.code || '10001',
-      sampleStudent?.name || 'เด็กชายตัวอย่าง รักเรียน',
-      sampleStudent?.room || 'ม.1/1',
-      85,
-      36,
-      41,
-      1,
-      0,
-      3,
-      'ผ่าน',
-      0,
-      1,
-    ],
-  ];
-  const ws = XLSX.utils.aoa_to_sheet(rows);
-  const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, 'WeeklyUpdateTemplate');
-  XLSX.writeFile(wb, 'PTN-Weekly-Update-Template-12Col.xlsx');
+export async function downloadWeeklyTemplateExcel(sampleStudent?: Student) {
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('WeeklyUpdateTemplate');
+  ws.addRow([
+    'รหัส',
+    'ชื่อ',
+    'ห้อง',
+    'เวลาเรียน%',
+    'หน่วยกิตผ่าน',
+    'หน่วยกิตทั้งหมด',
+    'วิชาค้าง',
+    'วิชาเวลาต่ำกว่าเกณฑ์',
+    'กิจกรรม(0-3)',
+    'อ่านคิดเขียน(ผ่าน/ปรับปรุง)',
+    'สิทธิ์สนับสนุน(0/1)',
+    'รอยต่อชั้น(0/1)',
+  ]);
+  ws.addRow([
+    sanitizeSpreadsheetCell(sampleStudent?.code || '90001'),
+    sanitizeSpreadsheetCell(sampleStudent?.name || 'นักเรียนตัวอย่าง ม.1/1-1'),
+    sanitizeSpreadsheetCell(sampleStudent?.room || 'ม.1/1'),
+    85,
+    36,
+    41,
+    1,
+    0,
+    3,
+    'ผ่าน',
+    0,
+    1,
+  ]);
+
+  const buffer = await wb.xlsx.writeBuffer();
+  triggerBlobDownload(
+    new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
+    'PTN-Weekly-Update-Template-12Col.xlsx'
+  );
 }
 
-export function exportStudentsToExcel(students: Student[], cfg: RiskConfig) {
-  const data = students.map((s) => {
+export async function exportStudentsToExcel(students: Student[], cfg: RiskConfig) {
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('PTN-Student-Care');
+
+  ws.addRow([
+    'ห้อง',
+    'เลขที่',
+    'เลขประจำตัวนักเรียน',
+    'ชื่อ - สกุล',
+    'ครูที่ปรึกษา',
+    'ระดับความเสี่ยง',
+    'ผ่านเกณฑ์จบ (จาก 5)',
+    'เวลาเรียน (%)',
+    'หน่วยกิตสะสม',
+    'วิชาค้าง',
+    'วิชาเวลาไม่ถึงเกณฑ์',
+    'กิจกรรมผ่าน',
+    'อ่านคิดเขียน',
+    'จำนวนแผนช่วยเหลือ',
+  ]);
+
+  students.forEach((s) => {
     const risk = getEffectiveRisk(s, cfg);
     const crit = getGraduationCriteria(s, cfg);
-    return {
-      ห้อง: s.room,
-      เลขที่: s.no,
-      เลขประจำตัวนักเรียน: s.code,
-      'ชื่อ - สกุล': s.name,
-      ครูที่ปรึกษา: s.advisor,
-      ระดับความเสี่ยง: RISK_LABELS[risk],
-      'ผ่านเกณฑ์จบ (จาก 5)': crit.passedCount,
-      'เวลาเรียน (%)': s.attendancePct,
-      หน่วยกิตสะสม: `${s.creditsEarned}/${s.creditsRequired}`,
-      วิชาค้าง: s.owedSubjects,
-      วิชาเวลาไม่ถึงเกณฑ์: s.lowAttendanceSubjects,
-      กิจกรรมผ่าน: `${s.activitiesPassed}/3`,
-      อ่านคิดเขียน: s.readingWriting,
-      จำนวนแผนช่วยเหลือ: s.plans.length,
-    };
+    ws.addRow([
+      sanitizeSpreadsheetCell(s.room),
+      s.no,
+      sanitizeSpreadsheetCell(s.code),
+      sanitizeSpreadsheetCell(s.name),
+      sanitizeSpreadsheetCell(s.advisor),
+      sanitizeSpreadsheetCell(RISK_LABELS[risk]),
+      crit.passedCount,
+      s.attendancePct,
+      sanitizeSpreadsheetCell(`${s.creditsEarned}/${s.creditsRequired}`),
+      s.owedSubjects,
+      s.lowAttendanceSubjects,
+      sanitizeSpreadsheetCell(`${s.activitiesPassed}/3`),
+      sanitizeSpreadsheetCell(s.readingWriting),
+      s.plans.length,
+    ]);
   });
 
-  const ws = XLSX.utils.json_to_sheet(data);
-  const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, 'PTN-Student-Care');
-  XLSX.writeFile(wb, `PTN-Student-Care-Report-${new Date().toISOString().slice(0, 10)}.xlsx`);
+  const buffer = await wb.xlsx.writeBuffer();
+  triggerBlobDownload(
+    new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
+    `PTN-Student-Care-Report-${new Date().toISOString().slice(0, 10)}.xlsx`
+  );
 }
 
 /**
  * Generates an official Thai school report HTML for clean printing / Save as PDF
- * with School Header, Grade Breakdown Table, and Director Signature Block.
+ * with strict HTML escaping and Blob URL isolation (no document.write).
  */
 export function openOfficialPrintReport(
   students: Student[],
@@ -335,7 +430,7 @@ export function openOfficialPrintReport(
     .map(
       (g) => `
       <tr>
-        <td style="text-align:center">${g}</td>
+        <td style="text-align:center">${escapeHtml(g)}</td>
         <td style="text-align:center">${byGrade[g].total}</td>
         <td style="text-align:center;color:#1b6b45;font-weight:600">${byGrade[g].g}</td>
         <td style="text-align:center;color:#a16207;font-weight:600">${byGrade[g].y}</td>
@@ -369,16 +464,16 @@ export function openOfficialPrintReport(
 </style>
 </head>
 <body>
-  <div class="no-print" style="text-align:right;margin-bottom:12px;">
-    <button onclick="window.print()" style="background:#2B3E50;color:#fff;border:0;padding:8px 18px;border-radius:99px;cursor:pointer;font-family:inherit;font-weight:600">พิมพ์ / บันทึกเป็น PDF</button>
+  <div class="no-print" style="text-align:right;margin-bottom:12px;font-size:12px;color:#475569;">
+    กด <b>Ctrl+P</b> (Windows) หรือ <b>⌘+P</b> (Mac) เพื่อพิมพ์ / บันทึกเป็น PDF
   </div>
   <div class="header">
     <h1>รายงานสรุปผลการดูแลช่วยเหลือและติดตามความพร้อมจบการศึกษา</h1>
-    <h2>${school.schoolName} ${school.affiliation}</h2>
+    <h2>${escapeHtml(school.schoolName)} ${escapeHtml(school.affiliation)}</h2>
   </div>
   <div class="meta">
-    <span>ภาคเรียนที่ ${school.term} ปีการศึกษา ${school.academicYear}</span>
-    <span>วันที่ออกรายงาน: ${todayThai}</span>
+    <span>ภาคเรียนที่ ${escapeHtml(school.term)} ปีการศึกษา ${escapeHtml(school.academicYear)}</span>
+    <span>วันที่ออกรายงาน: ${escapeHtml(todayThai)}</span>
   </div>
   <div class="kpi">
     <div><span>นักเรียนทั้งหมด</span><b>${students.length} คน</b></div>
@@ -402,19 +497,15 @@ export function openOfficialPrintReport(
   <div class="sig">
     <div class="sig-box">
       <p>ลงชื่อ .......................................................</p>
-      <p>(${school.directorName})</p>
-      <p>${school.directorTitle}</p>
+      <p>(${escapeHtml(school.directorName)})</p>
+      <p>${escapeHtml(school.directorTitle)}</p>
     </div>
   </div>
   <div class="footer">ออกรายงานโดยระบบ PTN-Student-Care · Dev By Kru.gorthailand</div>
 </body>
 </html>`;
 
-  const win = window.open('', '_blank', 'width=900,height=720');
-  if (win) {
-    win.document.write(html);
-    win.document.close();
-  }
+  openHtmlReportWindow(html);
 }
 
 /**
@@ -439,7 +530,7 @@ export function openIndividualStudentPdfReport(
 
   const criteriaRows = criteria
     .map(
-      (c) => `<tr><td>${c.label}</td><td style="text-align:center;font-weight:600;color:${c.passed ? '#1b6b45' : '#be123c'}">${c.passed ? '✓ ผ่าน' : 'ยังไม่ผ่าน'}</td></tr>`
+      (c) => `<tr><td>${escapeHtml(c.label)}</td><td style="text-align:center;font-weight:600;color:${c.passed ? '#1b6b45' : '#be123c'}">${c.passed ? '✓ ผ่าน' : 'ยังไม่ผ่าน'}</td></tr>`
     )
     .join('');
 
@@ -448,11 +539,11 @@ export function openIndividualStudentPdfReport(
         .map(
           (t) => `
       <tr>
-        <td style="white-space:nowrap">${t.date}</td>
-        <td><b>${t.actor}</b></td>
-        <td>${t.action}</td>
-        <td>${t.detail}</td>
-        <td style="text-align:center;font-weight:600">${t.status}</td>
+        <td style="white-space:nowrap">${escapeHtml(t.date)}</td>
+        <td><b>${escapeHtml(t.actor)}</b></td>
+        <td>${escapeHtml(t.action)}</td>
+        <td>${escapeHtml(t.detail)}</td>
+        <td style="text-align:center;font-weight:600">${escapeHtml(t.status)}</td>
       </tr>`
         )
         .join('')
@@ -462,7 +553,7 @@ export function openIndividualStudentPdfReport(
 <html lang="th">
 <head>
 <meta charset="utf-8" />
-<title>รายงานประวัติการช่วยเหลือนักเรียนรายบุคคล - ${student.code}</title>
+<title>รายงานประวัติการช่วยเหลือนักเรียนรายบุคคล - ${escapeHtml(student.code)}</title>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai:wght@400;600;700&display=swap" rel="stylesheet">
 <style>
   body { font-family: 'IBM Plex Sans Thai', sans-serif; color: #1e293b; padding: 26px 34px; line-height: 1.55; }
@@ -481,21 +572,21 @@ export function openIndividualStudentPdfReport(
 </style>
 </head>
 <body>
-  <div class="no-print" style="text-align:right;margin-bottom:10px;">
-    <button onclick="window.print()" style="background:#2B3E50;color:#fff;border:0;padding:8px 18px;border-radius:99px;cursor:pointer;font-family:inherit;font-weight:600">พิมพ์ / บันทึกเป็น PDF</button>
+  <div class="no-print" style="text-align:right;margin-bottom:10px;font-size:12px;color:#475569;">
+    กด <b>Ctrl+P</b> (Windows) หรือ <b>⌘+P</b> (Mac) เพื่อพิมพ์ / บันทึกเป็น PDF
   </div>
   <div class="header">
     <h1>รายงานประวัติการดูแลช่วยเหลือนักเรียนรายบุคคล (PTN-Student-Care)</h1>
-    <h2>${school.schoolName} ${school.affiliation} · ภาคเรียนที่ ${school.term}/${school.academicYear}</h2>
+    <h2>${escapeHtml(school.schoolName)} ${escapeHtml(school.affiliation)} · ภาคเรียนที่ ${escapeHtml(school.term)}/${escapeHtml(school.academicYear)}</h2>
   </div>
   <div class="box">
-    <b>ชื่อ - สกุล:</b> ${student.name} &nbsp;|&nbsp; <b>รหัสนักเรียน:</b> ${student.code} &nbsp;|&nbsp; <b>ห้องเรียน:</b> ${student.room}<br/>
-    <b>ครูที่ปรึกษา:</b> ${student.advisor} &nbsp;|&nbsp; <b>สถานะปัจจุบัน:</b> ${RISK_LABELS[risk]} &nbsp;|&nbsp; <b>เกณฑ์การจบ:</b> ผ่าน ${passedCount}/5 ข้อ (หน่วยกิต ${student.creditsEarned}/${student.creditsRequired})<br/>
-    <b>วันที่ออกรายงาน:</b> ${todayThai}
+    <b>ชื่อ - สกุล:</b> ${escapeHtml(student.name)} &nbsp;|&nbsp; <b>รหัสนักเรียน:</b> ${escapeHtml(student.code)} &nbsp;|&nbsp; <b>ห้องเรียน:</b> ${escapeHtml(student.room)}<br/>
+    <b>ครูที่ปรึกษา:</b> ${escapeHtml(student.advisor)} &nbsp;|&nbsp; <b>สถานะปัจจุบัน:</b> ${escapeHtml(RISK_LABELS[risk])} &nbsp;|&nbsp; <b>เกณฑ์การจบ:</b> ผ่าน ${passedCount}/5 ข้อ (หน่วยกิต ${student.creditsEarned}/${student.creditsRequired})<br/>
+    <b>วันที่ออกรายงาน:</b> ${escapeHtml(todayThai)}
   </div>
   ${
     hasSensitiveCare
-      ? `<div class="pdpa">🔒 มีการดูแลด้านจิตใจ/สวัสดิภาพโดย ${caseManagerName || student.advisor} (สงวนสิทธิ์รายละเอียดตาม พ.ร.บ. คุ้มครองข้อมูลส่วนบุคคล PDPA)</div>`
+      ? `<div class="pdpa">🔒 มีการดูแลด้านจิตใจ/สวัสดิภาพโดย ${escapeHtml(caseManagerName || student.advisor)} (สงวนสิทธิ์รายละเอียดตาม พ.ร.บ. คุ้มครองข้อมูลส่วนบุคคล PDPA)</div>`
       : ''
   }
   <h3 style="font-size:14px;margin:0 0 4px;">1. สถานะเกณฑ์ความพร้อมจบการศึกษา (5 ข้อ)</h3>
@@ -519,24 +610,20 @@ export function openIndividualStudentPdfReport(
   <div class="sig">
     <div class="sig-col">
       <p>ลงชื่อ .......................................................</p>
-      <p>(${student.advisor})</p>
+      <p>(${escapeHtml(student.advisor)})</p>
       <p>ครูที่ปรึกษา / ผู้รายงาน</p>
     </div>
     <div class="sig-col">
       <p>ลงชื่อ .......................................................</p>
-      <p>(${school.directorName})</p>
-      <p>${school.directorTitle}</p>
+      <p>(${escapeHtml(school.directorName)})</p>
+      <p>${escapeHtml(school.directorTitle)}</p>
     </div>
   </div>
   <div class="footer">เอกสารราชการจากระบบ PTN-Student-Care (สงวนสิทธิ์ข้อมูลอ่อนไหวตาม PDPA) · Dev By Kru.gorthailand</div>
 </body>
 </html>`;
 
-  const win = window.open('', '_blank', 'width=940,height=740');
-  if (win) {
-    win.document.write(html);
-    win.document.close();
-  }
+  openHtmlReportWindow(html);
 }
 
 /**
@@ -600,15 +687,14 @@ export function exportAnonymizedResearchCsv(students: Student[], cfg: RiskConfig
       plansDone,
       recovered,
       s.cohortSnapshots?.length || 0,
-    ].join(',');
+    ]
+      .map(escapeCsvField)
+      .join(',');
   });
 
-  const csvContent = '\uFEFF' + [header.join(','), ...rows].join('\n');
-  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `PTN-Research-Anonymized-${new Date().toISOString().slice(0, 10)}.csv`;
-  a.click();
-  URL.revokeObjectURL(url);
+  const csvContent = '\uFEFF' + [header.map(escapeCsvField).join(','), ...rows].join('\n');
+  triggerBlobDownload(
+    new Blob([csvContent], { type: 'text/csv;charset=utf-8;' }),
+    `PTN-Research-Anonymized-${new Date().toISOString().slice(0, 10)}.csv`
+  );
 }

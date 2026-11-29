@@ -1,34 +1,145 @@
-import React, { useState } from 'react';
-import { Lock, Mail, LogIn, X, ShieldCheck } from 'lucide-react';
-import { Role, TeacherStaff } from '../types';
+import React, { useEffect, useState } from 'react';
+import { Lock, Mail, LogIn, X, ShieldCheck, UserCheck, GraduationCap, Users } from 'lucide-react';
+import { AdminCredential, Student, TeacherStaff } from '../types';
 import { isFirebaseConfigured } from '../services/dataService';
-import { AuthSession, loginWithEmail, loginWithGoogle } from '../services/authService';
+import {
+  AuthSession,
+  loginAsAdmin,
+  loginAsStaff,
+  loginAsStudentOrParent,
+  loginWithEmail,
+  loginWithGoogle,
+} from '../services/authService';
 
 interface Props {
   open: boolean;
+  blocking?: boolean;
+  initialCode?: string;
   staff: TeacherStaff[];
+  students: Student[];
+  adminCredential: AdminCredential | null;
   onClose: () => void;
   onSuccess: (session: AuthSession) => void;
 }
 
-export const LoginModal: React.FC<Props> = ({ open, staff, onClose, onSuccess }) => {
-  const [email, setEmail] = useState('');
+type LoginTab = 'admin' | 'staff' | 'student_parent';
+
+export const LoginModal: React.FC<Props> = ({
+  open,
+  blocking = false,
+  initialCode = '',
+  staff,
+  students,
+  adminCredential,
+  onClose,
+  onSuccess,
+}) => {
+  const [loginTab, setLoginTab] = useState<LoginTab>(initialCode ? 'student_parent' : 'admin');
+  const [username, setUsername] = useState(initialCode || 'admin');
   const [password, setPassword] = useState('');
+  const [familyRole, setFamilyRole] = useState<'student' | 'parent'>('parent');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [failedCount, setFailedCount] = useState(0);
+  const [lockedUntil, setLockedUntil] = useState(0);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!lockedUntil) return;
+    const id = setInterval(() => {
+      const t = Date.now();
+      setNowMs(t);
+      if (t >= lockedUntil) {
+        setLockedUntil(0);
+        setFailedCount(0);
+      }
+    }, 500);
+    return () => clearInterval(id);
+  }, [lockedUntil]);
+
+  useEffect(() => {
+    if (!open) return;
+    if (initialCode) {
+      setLoginTab('student_parent');
+      setUsername(initialCode);
+    } else if (loginTab === 'admin') {
+      setUsername('admin');
+    } else {
+      setUsername('');
+    }
+    setPassword('');
+    setError('');
+  }, [open, initialCode]);
+
+  useEffect(() => {
+    if (!open || blocking) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, blocking, onClose]);
 
   if (!open) return null;
 
-  const handleEmailLogin = async (e: React.FormEvent) => {
+  const handleTabChange = (next: LoginTab) => {
+    setLoginTab(next);
+    setError('');
+    setPassword('');
+    if (next === 'admin') setUsername('admin');
+    else if (next === 'student_parent') setUsername(initialCode || '');
+    else setUsername('');
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (lockedUntil > Date.now()) {
+      const remainSec = Math.ceil((lockedUntil - Date.now()) / 1000);
+      setError(`พยายามเข้าสู่ระบบผิดพลาดหลายครั้ง กรุณารอ ${remainSec} วินาที`);
+      return;
+    }
     setError('');
     setLoading(true);
     try {
-      const session = await loginWithEmail(email, password, staff);
+      let session: AuthSession;
+      if (loginTab === 'admin') {
+        session = await loginAsAdmin(username, password, adminCredential);
+      } else if (loginTab === 'staff') {
+        // Support school PBKDF2 password first, then Firebase Email/Password if configured
+        const matchedLocal = staff.find(
+          (s) =>
+            s.email.toLowerCase() === username.trim().toLowerCase() ||
+            s.id.toLowerCase() === username.trim().toLowerCase()
+        );
+        if (matchedLocal?.passwordHash && matchedLocal?.passwordSalt) {
+          session = await loginAsStaff(username, password, staff);
+        } else if (isFirebaseConfigured && username.includes('@')) {
+          try {
+            session = await loginWithEmail(username, password, staff);
+          } catch {
+            session = await loginAsStaff(username, password, staff);
+          }
+        } else {
+          session = await loginAsStaff(username, password, staff);
+        }
+      } else {
+        session = await loginAsStudentOrParent(familyRole, username, password, students);
+      }
+      setFailedCount(0);
+      setLockedUntil(0);
       onSuccess(session);
-      onClose();
+      if (!blocking) onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'เข้าสู่ระบบไม่สำเร็จ');
+      const nextFailures = failedCount + 1;
+      setFailedCount(nextFailures);
+      if (nextFailures >= 5) {
+        const until = Date.now() + 30_000;
+        setLockedUntil(until);
+        setNowMs(Date.now());
+        setError('กรอกรหัสผ่านผิดเกิน 5 ครั้ง ระบบพักการเข้าสู่ระบบ 30 วินาที');
+      } else {
+        setError(err instanceof Error ? err.message : 'เข้าสู่ระบบไม่สำเร็จ');
+      }
     } finally {
       setLoading(false);
     }
@@ -40,7 +151,7 @@ export const LoginModal: React.FC<Props> = ({ open, staff, onClose, onSuccess })
     try {
       const session = await loginWithGoogle(staff);
       onSuccess(session);
-      onClose();
+      if (!blocking) onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'ไม่สามารถเข้าสู่ระบบด้วย Google ได้');
     } finally {
@@ -48,78 +159,193 @@ export const LoginModal: React.FC<Props> = ({ open, staff, onClose, onSuccess })
     }
   };
 
-  const handleDemoRole = (role: Role, label: string) => {
-    onSuccess({ mode: 'demo', displayName: label, role });
-    onClose();
-  };
+  const containerClass = blocking
+    ? 'min-h-screen flex items-center justify-center p-4'
+    : 'fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/70 backdrop-blur-xs p-4';
 
   return (
-    <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/65 backdrop-blur-xs p-4">
-      <div className="w-full max-w-md rounded-3xl bg-[#ECF3F7] p-6 shadow-2xl border border-white space-y-4">
-        <div className="flex items-start justify-between">
-          <div>
-            <h3 className="text-lg font-bold text-[#2B3E50] flex items-center gap-2">
-              <ShieldCheck className="w-5 h-5 text-[#4A7C82]" /> เข้าสู่ระบบ PTN-Student-Care
-            </h3>
-            <p className="text-xs text-slate-600 mt-0.5">
-              รองรับ Firebase Auth / Google Workspace โรงเรียน และ Demo Mode
-            </p>
+    <div
+      className={containerClass}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="login-modal-title"
+    >
+      <div className="w-full max-w-md rounded-3xl clay-modal p-6 shadow-2xl space-y-4">
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex items-center gap-3">
+            <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-[#92C2C2] to-[#4A7C82] flex items-center justify-center shadow-md shrink-0">
+              <GraduationCap className="w-6 h-6 text-[#1E2E3E]" />
+            </div>
+            <div>
+              <h1 id="login-modal-title" className="text-lg font-bold flex items-center gap-1.5">
+                <ShieldCheck className="w-5 h-5 text-[#22D3EE]" /> เข้าสู่ระบบ PTN-Student-Care
+              </h1>
+              <p className="text-xs opacity-75 mt-0.5">
+                โรงเรียนเปรมติณสูลานนท์ · ยืนยันตัวตนตามมาตรฐาน PDPA
+              </p>
+            </div>
           </div>
-          <button onClick={onClose} className="clay-btn-soft p-1.5 text-slate-600">
-            <X className="w-4 h-4" />
+          {!blocking && (
+            <button
+              type="button"
+              onClick={onClose}
+              className="clay-btn-soft p-1.5"
+              aria-label="ปิดหน้าต่างเข้าสู่ระบบ"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+
+        {/* 3-Mode Account Tabs */}
+        <div className="grid grid-cols-3 gap-1.5" role="tablist" aria-label="ประเภทผู้ใช้งาน">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={loginTab === 'admin'}
+            onClick={() => handleTabChange('admin')}
+            className={`py-2 px-2 rounded-full text-xs font-bold transition inline-flex items-center justify-center gap-1 ${
+              loginTab === 'admin' ? 'clay-btn-primary' : 'clay-btn-soft'
+            }`}
+          >
+            <ShieldCheck className="w-3.5 h-3.5" /> Admin
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={loginTab === 'staff'}
+            onClick={() => handleTabChange('staff')}
+            className={`py-2 px-2 rounded-full text-xs font-bold transition inline-flex items-center justify-center gap-1 ${
+              loginTab === 'staff' ? 'clay-btn-primary' : 'clay-btn-soft'
+            }`}
+          >
+            <UserCheck className="w-3.5 h-3.5" /> ครู/บุคลากร
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={loginTab === 'student_parent'}
+            onClick={() => handleTabChange('student_parent')}
+            className={`py-2 px-2 rounded-full text-xs font-bold transition inline-flex items-center justify-center gap-1 ${
+              loginTab === 'student_parent' ? 'clay-btn-primary' : 'clay-btn-soft'
+            }`}
+          >
+            <Users className="w-3.5 h-3.5" /> นร./ผปค.
           </button>
         </div>
 
-        <form onSubmit={handleEmailLogin} className="space-y-2.5">
-          <div className="relative">
-            <Mail className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
-            <input
-              type="email"
-              required
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="อีเมลโรงเรียน (เช่น teacher1@ptn.ac.th)"
-              className="clay-input w-full pl-10 pr-3 py-2.5 text-sm"
-            />
+        <form onSubmit={handleSubmit} className="space-y-3">
+          {loginTab === 'student_parent' && (
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setFamilyRole('parent')}
+                className={`py-1.5 rounded-full text-xs font-semibold transition ${
+                  familyRole === 'parent' ? 'clay-btn-primary' : 'clay-btn-soft'
+                }`}
+              >
+                ผู้ปกครอง
+              </button>
+              <button
+                type="button"
+                onClick={() => setFamilyRole('student')}
+                className={`py-1.5 rounded-full text-xs font-semibold transition ${
+                  familyRole === 'student' ? 'clay-btn-primary' : 'clay-btn-soft'
+                }`}
+              >
+                นักเรียน
+              </button>
+            </div>
+          )}
+
+          <div>
+            <label htmlFor="login-username" className="block text-xs font-semibold mb-1">
+              {loginTab === 'admin'
+                ? 'ชื่อผู้ใช้ Admin'
+                : loginTab === 'staff'
+                ? 'อีเมลโรงเรียน หรือ ชื่อครูที่ลงทะเบียน'
+                : 'เลขประจำตัวนักเรียน'}
+            </label>
+            <div className="relative">
+              <Mail className="w-4 h-4 opacity-60 absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                id="login-username"
+                name="username"
+                type="text"
+                autoComplete="username"
+                required
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                placeholder={
+                  loginTab === 'admin'
+                    ? 'admin'
+                    : loginTab === 'staff'
+                    ? 'เช่น teacher1@ptn.ac.th'
+                    : 'กรอกเลขประจำตัวนักเรียน'
+                }
+                className="clay-input w-full pl-10 pr-3 py-2.5 text-sm"
+              />
+            </div>
           </div>
-          <div className="relative">
-            <Lock className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
-            <input
-              type="password"
-              required
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="รหัสผ่าน"
-              className="clay-input w-full pl-10 pr-3 py-2.5 text-sm"
-            />
+
+          <div>
+            <label htmlFor="login-password" className="block text-xs font-semibold mb-1">
+              รหัสผ่าน
+            </label>
+            <div className="relative">
+              <Lock className="w-4 h-4 opacity-60 absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                id="login-password"
+                name="password"
+                type="password"
+                autoComplete="current-password"
+                required
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="กรอกรหัสผ่านที่ Admin กำหนด"
+                className="clay-input w-full pl-10 pr-3 py-2.5 text-sm"
+              />
+            </div>
           </div>
-          {error && <p className="text-xs text-rose-600 font-semibold">{error}</p>}
+
+          {error && (
+            <p className="text-xs text-rose-400 font-semibold bg-rose-500/15 border border-rose-400/30 rounded-xl px-3 py-2">
+              {error}
+            </p>
+          )}
+
           <button
             type="submit"
-            disabled={loading}
-            className="clay-btn-primary w-full py-2.5 text-sm font-bold inline-flex items-center justify-center gap-2"
+            disabled={loading || lockedUntil > nowMs}
+            className="clay-btn-primary w-full py-2.5 text-sm font-bold inline-flex items-center justify-center gap-2 disabled:opacity-50"
           >
-            <LogIn className="w-4 h-4" /> {loading ? 'กำลังเข้าสู่ระบบ...' : 'เข้าสู่ระบบด้วยอีเมล'}
+            <LogIn className="w-4 h-4" />{' '}
+            {lockedUntil > nowMs
+              ? `รออีก ${Math.ceil((lockedUntil - nowMs) / 1000)} วินาที`
+              : loading
+              ? 'กำลังตรวจสอบสิทธิ์...'
+              : 'เข้าสู่ระบบ'}
           </button>
         </form>
 
-        <button
-          type="button"
-          disabled={loading}
-          onClick={handleGoogleLogin}
-          className="clay-btn-soft w-full py-2.5 text-xs font-bold text-[#2B3E50]"
-        >
-          เข้าสู่ระบบด้วย Google Workspace (@ptn.ac.th) {!isFirebaseConfigured && '· ต้องตั้งค่า .env'}
-        </button>
+        {loginTab === 'staff' && isFirebaseConfigured && (
+          <button
+            type="button"
+            disabled={loading}
+            onClick={handleGoogleLogin}
+            className="clay-btn-soft w-full py-2.5 text-xs font-bold"
+          >
+            เข้าสู่ระบบด้วย Google Workspace (@ptn.ac.th)
+          </button>
+        )}
 
-        <div className="pt-3 border-t border-slate-300/60 space-y-2">
-          <div className="text-[11px] font-bold text-slate-500 uppercase">เข้าใช้งานทันทีแบบ Demo Mode:</div>
-          <div className="grid grid-cols-2 gap-1.5">
-            <button onClick={() => handleDemoRole('admin', 'ผอ.สิริลักษณ์ พรสุวรรณ์')} className="clay-btn-soft py-1.5 text-xs font-semibold">ผู้บริหาร</button>
-            <button onClick={() => handleDemoRole('teacher', 'ครูที่ปรึกษา')} className="clay-btn-soft py-1.5 text-xs font-semibold">ครูที่ปรึกษา</button>
-            <button onClick={() => handleDemoRole('student', 'นักเรียน')} className="clay-btn-soft py-1.5 text-xs font-semibold">นักเรียน</button>
-            <button onClick={() => handleDemoRole('parent', 'ผู้ปกครอง')} className="clay-btn-soft py-1.5 text-xs font-semibold">ผู้ปกครอง</button>
+        <div className="pt-3 border-t border-white/15 text-[11px] opacity-75 space-y-1 text-center">
+          <div>
+            {loginTab === 'admin'
+              ? 'เฉพาะผู้ดูแลระบบ (Admin) · สามารถเปลี่ยนรหัสผ่านและกำหนดรหัสผ่านให้ผู้ใช้ทุกคนได้'
+              : 'รหัสผ่านสำหรับครู นักเรียน และผู้ปกครอง กำหนดโดยผู้ดูแลระบบ (Admin) เท่านั้น'}
           </div>
+          <div className="font-bold text-[#92C2C2]">Dev By Kru.gorthailand</div>
         </div>
       </div>
     </div>

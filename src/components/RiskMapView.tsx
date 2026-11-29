@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { MapPin, Navigation, Phone, Home, Filter } from 'lucide-react';
 import { RiskConfig, Student } from '../types';
-import { getEffectiveRisk, RISK_LABELS } from '../utils/riskEngine';
+import { buildSafeGoogleMapsUrl, getEffectiveRisk, RISK_LABELS } from '../utils/riskEngine';
 
 interface Props {
   students: Student[];
@@ -36,7 +36,11 @@ export const RiskMapView: React.FC<Props> = ({ students, config, onSelectStudent
   const focusedStudent =
     mappedStudents.find((s) => s.id === focusedId) || mappedStudents[0] || null;
 
-  const mapCenter = focusedStudent?.location || { lat: 16.4892, lng: 102.8351 };
+  const rawCenter = focusedStudent?.location || { lat: 16.4892, lng: 102.8351 };
+  const mapCenter = {
+    lat: Number.isFinite(rawCenter.lat) ? rawCenter.lat : 16.4892,
+    lng: Number.isFinite(rawCenter.lng) ? rawCenter.lng : 102.8351,
+  };
   const bbox = `${mapCenter.lng - 0.012},${mapCenter.lat - 0.009},${mapCenter.lng + 0.012},${mapCenter.lat + 0.009}`;
   const osmUrl = `https://www.openstreetmap.org/export/embed.html?bbox=${bbox}&layer=mapnik&marker=${mapCenter.lat},${mapCenter.lng}`;
 
@@ -92,14 +96,16 @@ export const RiskMapView: React.FC<Props> = ({ students, config, onSelectStudent
                   {focusedStudent.landmarkNote || `พิกัด ${focusedStudent.location?.lat}, ${focusedStudent.location?.lng}`}
                 </div>
               </div>
-              <a
-                href={`https://www.google.com/maps/dir/?api=1&destination=${focusedStudent.location?.lat},${focusedStudent.location?.lng}`}
-                target="_blank"
-                rel="noreferrer"
-                className="clay-btn-primary px-3 py-1.5 text-[11px] font-bold inline-flex items-center gap-1 shrink-0"
-              >
-                <Navigation className="w-3.5 h-3.5" /> นำทาง
-              </a>
+              {buildSafeGoogleMapsUrl(focusedStudent.location, 'dir') && (
+                <a
+                  href={buildSafeGoogleMapsUrl(focusedStudent.location, 'dir')!}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="clay-btn-primary px-3 py-1.5 text-[11px] font-bold inline-flex items-center gap-1 shrink-0"
+                >
+                  <Navigation className="w-3.5 h-3.5" /> นำทาง
+                </a>
+              )}
             </div>
           )}
         </div>
@@ -149,18 +155,20 @@ export const RiskMapView: React.FC<Props> = ({ students, config, onSelectStudent
                     </span>
                   </div>
                   <div className="flex flex-wrap items-center gap-2 pt-1">
-                    <a
-                      href={`https://www.google.com/maps/dir/?api=1&destination=${s.location?.lat},${s.location?.lng}`}
-                      target="_blank"
-                      rel="noreferrer"
-                      onClick={(e) => e.stopPropagation()}
-                      className="clay-btn-primary px-3 py-1.5 text-[11px] font-semibold inline-flex items-center gap-1"
-                    >
-                      <Navigation className="w-3 h-3" /> เปิดแผนที่นำทาง (Google Maps)
-                    </a>
+                    {buildSafeGoogleMapsUrl(s.location, 'dir') && (
+                      <a
+                        href={buildSafeGoogleMapsUrl(s.location, 'dir')!}
+                        target="_blank"
+                        rel="noreferrer"
+                        onClick={(e) => e.stopPropagation()}
+                        className="clay-btn-primary px-3 py-1.5 text-[11px] font-semibold inline-flex items-center gap-1"
+                      >
+                        <Navigation className="w-3 h-3" /> เปิดแผนที่นำทาง (Google Maps)
+                      </a>
+                    )}
                     {s.parentPhone && (
                       <a
-                        href={`tel:${s.parentPhone}`}
+                        href={`tel:${s.parentPhone.replace(/[^0-9+]/g, '')}`}
                         onClick={(e) => e.stopPropagation()}
                         className="clay-btn-soft px-3 py-1.5 text-[11px] font-semibold inline-flex items-center gap-1"
                       >

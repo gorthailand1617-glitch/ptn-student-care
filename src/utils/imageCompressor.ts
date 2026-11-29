@@ -1,5 +1,5 @@
 import { ref, uploadString, getDownloadURL } from 'firebase/storage';
-import { isFirebaseConfigured, storage } from '../services/dataService';
+import { auth, isFirebaseConfigured, storage } from '../services/dataService';
 
 const TARGET_SIZE = 400; // 400x400 px square
 
@@ -65,14 +65,10 @@ export async function storeProfilePhoto(
   fileName: string,
   compressedDataUrl: string
 ): Promise<string> {
-  if (isFirebaseConfigured && storage) {
-    try {
-      const storageRef = ref(storage, `students/${studentCode}/${fileName}`);
-      await uploadString(storageRef, compressedDataUrl, 'data_url');
-      return await getDownloadURL(storageRef);
-    } catch {
-      return compressedDataUrl;
-    }
+  if (isFirebaseConfigured && storage && auth?.currentUser) {
+    const storageRef = ref(storage, `students/${studentCode}/${fileName}`);
+    await uploadString(storageRef, compressedDataUrl, 'data_url');
+    return getDownloadURL(storageRef);
   }
   return compressedDataUrl;
 }

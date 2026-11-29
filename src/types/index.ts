@@ -4,6 +4,12 @@ export type RiskLevel = 'g' | 'y' | 'r';
 
 export type PlanApprovalStatus = '' | 'รออนุมัติ' | 'อนุมัติแล้ว' | 'ส่งกลับแก้ไข';
 
+export interface AdminCredential {
+  salt: string;
+  hash: string;
+  updatedAt: string;
+}
+
 export interface TeacherStaff {
   id: string;
   name: string;
@@ -12,6 +18,9 @@ export interface TeacherStaff {
   staffRole: 'sysadmin' | 'admin' | 'homeroom' | 'counselor' | 'case_manager';
   rooms: string[]; // e.g. ['ม.1/1', 'ม.1/2']
   active: boolean;
+  passwordHash?: string;
+  passwordSalt?: string;
+  passwordUpdatedAt?: string;
 }
 
 export interface SchoolProfile {
@@ -146,6 +155,10 @@ export interface Student {
   parentChannel?: string;
   parentAckPlan?: boolean;
   lineMessageState: 0 | 1 | 2;
+  studentPasswordHash?: string;
+  studentPasswordSalt?: string;
+  parentPasswordHash?: string;
+  parentPasswordSalt?: string;
 }
 
 export interface RiskConfig {

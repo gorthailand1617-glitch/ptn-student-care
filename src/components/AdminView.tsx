@@ -447,7 +447,9 @@ export const AdminView: React.FC<Props> = ({
             <h2 className="text-lg font-bold text-[#2B3E50]">ตัวชี้วัดผลลัพธ์ & ส่งออกรายงาน</h2>
             <div className="flex flex-wrap gap-2">
               <button
-                onClick={() => exportStudentsToExcel(students, config)}
+                onClick={() => {
+                  void exportStudentsToExcel(students, config);
+                }}
                 className="clay-btn-primary px-4 py-2 text-xs font-semibold inline-flex items-center gap-1.5"
               >
                 <FileSpreadsheet className="w-4 h-4" /> Export Excel (.xlsx)
@@ -704,7 +706,7 @@ export const AdminView: React.FC<Props> = ({
                       <div>{s.advisor}</div>
                     </td>
                     <td className="p-3">
-                      <span className={`inline-block text-[11px] font-bold px-2.5 py-0.5 rounded-full ${badgeClass}`}>
+                      <span className={`inline-block whitespace-nowrap text-[11px] font-bold px-2.5 py-0.5 rounded-full ${badgeClass}`}>
                         {RISK_LABELS[rk]}
                       </span>
                     </td>
@@ -773,9 +775,9 @@ export const AdminView: React.FC<Props> = ({
                     boxShadow: '0 8px 24px rgba(0,0,0,0.45)',
                   }}
                 />
-                <Bar dataKey="g" name="ปกติ" fill="#22D3EE" radius={[8, 8, 8, 8]} />
-                <Bar dataKey="y" name="เฝ้าระวัง" fill="#F59E0B" radius={[8, 8, 8, 8]} />
-                <Bar dataKey="r" name="เสี่ยงสูง" fill="#EC4899" radius={[8, 8, 8, 8]} />
+                <Bar dataKey="g" name="ปกติ" fill="#22D3EE" radius={[8, 8, 8, 8]} isAnimationActive={false} />
+                <Bar dataKey="y" name="เฝ้าระวัง" fill="#F59E0B" radius={[8, 8, 8, 8]} isAnimationActive={false} />
+                <Bar dataKey="r" name="เสี่ยงสูง" fill="#EC4899" radius={[8, 8, 8, 8]} isAnimationActive={false} />
               </BarChart>
             </ResponsiveContainer>
           </div>
@@ -799,6 +801,7 @@ export const AdminView: React.FC<Props> = ({
                       innerRadius={42}
                       outerRadius={70}
                       paddingAngle={4}
+                      isAnimationActive={false}
                       label={({ value }) => `${value}`}
                       labelLine={false}
                     >

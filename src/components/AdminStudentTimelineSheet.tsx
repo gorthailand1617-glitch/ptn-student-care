@@ -14,6 +14,7 @@ import {
 import { RiskConfig, SchoolProfile, Student, TeacherStaff } from '../types';
 import {
   addDaysISO,
+  buildSafeGoogleMapsUrl,
   countOtherScreeningSignals,
   getEffectiveRisk,
   getGraduationCriteria,
@@ -182,9 +183,13 @@ export const AdminStudentTimelineSheet: React.FC<Props> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-end bg-slate-900/55 backdrop-blur-xs">
+    <div
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-end bg-slate-950/70 backdrop-blur-xs"
+      role="dialog"
+      aria-modal="true"
+    >
       {/* Side Drawer on Desktop / Bottom Sheet on Mobile */}
-      <div className="w-full sm:max-w-2xl h-[92vh] sm:h-full flex flex-col rounded-t-[28px] sm:rounded-t-none sm:rounded-l-[28px] bg-[#CFDCE4] shadow-2xl border-l border-white/70">
+      <div className="w-full sm:max-w-2xl h-[92vh] sm:h-full flex flex-col rounded-t-[28px] sm:rounded-t-none sm:rounded-l-[28px] clay-drawer">
         {/* Header */}
         <div className="p-5 border-b border-white/50 space-y-3">
           <div className="flex items-start justify-between gap-3">
@@ -446,14 +451,14 @@ export const AdminStudentTimelineSheet: React.FC<Props> = ({
                         <div className="text-slate-600">
                           ผู้ติดต่อ: {v.contactName} {v.phone && `(${v.phone})`} {v.needs && `· ${v.needs}`}
                         </div>
-                        {v.location && (
+                        {buildSafeGoogleMapsUrl(v.location, 'q') && (
                           <a
-                            href={`https://www.google.com/maps?q=${v.location.lat},${v.location.lng}`}
+                            href={buildSafeGoogleMapsUrl(v.location, 'q')!}
                             target="_blank"
                             rel="noreferrer"
                             className="inline-flex items-center gap-1 text-[#4A7C82] font-semibold hover:underline"
                           >
-                            <ExternalLink className="w-3 h-3" /> เปิดพิกัด Google Maps ({v.location.lat}, {v.location.lng})
+                            <ExternalLink className="w-3 h-3" /> เปิดพิกัด Google Maps ({v.location!.lat}, {v.location!.lng})
                           </a>
                         )}
                       </div>

@@ -19,16 +19,26 @@ import {
   MapPin,
   ArrowRightLeft,
   Bell,
-  LogIn,
+  LogOut,
   Sun,
   Moon,
   BookOpen,
 } from 'lucide-react';
-import { AuditLog, ImportSummary, RiskConfig, Role, SchoolProfile, Student, TeacherStaff } from './types';
+import {
+  AdminCredential,
+  AuditLog,
+  ImportSummary,
+  RiskConfig,
+  Role,
+  SchoolProfile,
+  Student,
+  TeacherStaff,
+} from './types';
 import { buildInitialRoomUpdates, buildRealSeedStudents } from './data/seedLoader';
 import {
   initLineLiff,
   isFirebaseConfigured,
+  loadAdminCredential,
   loadEthicsAccepted,
   loadLocalAuditLogs,
   loadLocalConfig,
@@ -36,6 +46,7 @@ import {
   loadLocalSchoolProfile,
   loadLocalStaff,
   loadLocalStudents,
+  saveAdminCredential,
   saveEthicsAccepted,
   saveLocalAuditLogs,
   saveLocalConfig,
@@ -44,8 +55,15 @@ import {
   saveLocalStaff,
   saveLocalStudents,
 } from './services/dataService';
+import { AuthSession, logoutFirebase, subscribeFirebaseAuth } from './services/authService';
+import { generateSalt, hashPassword } from './utils/passwordCrypto';
 import { createSupportPlan, getEffectiveRisk, getGraduationCriteria, PATHWAYS_SHORT } from './utils/riskEngine';
-import { seedAllDataToFirestore } from './lib/firebase';
+import {
+  loadFirestoreAppData,
+  seedAllDataToFirestore,
+  syncAuditLogToFirestore,
+  syncStudentToFirestore,
+} from './lib/firebase';
 import { TeacherView, StudentSheetTab } from './components/TeacherView';
 import { AdminView } from './components/AdminView';
 import { StudentView } from './components/StudentView';
@@ -97,8 +115,66 @@ const ROLE_TABS: Record<Role, { label: string; icon: React.ReactNode }[]> = {
   parent: [{ label: 'ข้อความจากโรงเรียน', icon: <MessageCircle className="w-4 h-4" /> }],
 };
 
+function stripDangerousKeys(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(stripDangerousKeys);
+  }
+  if (value && typeof value === 'object') {
+    const clean: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+      clean[k] = stripDangerousKeys(v);
+    }
+    return clean;
+  }
+  return value;
+}
+
+function isSafePhotoUrl(url: unknown): boolean {
+  if (url === undefined || url === '') return true;
+  if (typeof url !== 'string') return false;
+  return (
+    /^https:\/\/firebasestorage\.googleapis\.com\//.test(url) ||
+    /^data:image\/(webp|jpeg|png);base64,[A-Za-z0-9+/=]+$/.test(url)
+  );
+}
+
+function isValidStudentLike(obj: unknown): obj is Student {
+  if (!obj || typeof obj !== 'object') return false;
+  const s = obj as Record<string, unknown>;
+  return (
+    typeof s.id === 'string' &&
+    typeof s.code === 'string' &&
+    /^[A-Za-z0-9_-]{3,32}$/.test(s.code) &&
+    typeof s.name === 'string' &&
+    typeof s.room === 'string' &&
+    typeof s.attendancePct === 'number' &&
+    Number.isFinite(s.attendancePct) &&
+    typeof s.creditsEarned === 'number' &&
+    Number.isFinite(s.creditsEarned) &&
+    typeof s.creditsRequired === 'number' &&
+    Number.isFinite(s.creditsRequired) &&
+    isSafePhotoUrl(s.studentPhotoUrl) &&
+    isSafePhotoUrl(s.homePhotoUrl) &&
+    Array.isArray(s.plans) &&
+    Array.isArray(s.screening7)
+  );
+}
+
+function isValidStaffLike(obj: unknown): obj is TeacherStaff {
+  if (!obj || typeof obj !== 'object') return false;
+  const st = obj as Record<string, unknown>;
+  return (
+    typeof st.id === 'string' &&
+    typeof st.name === 'string' &&
+    typeof st.staffRole === 'string' &&
+    Array.isArray(st.rooms)
+  );
+}
+
 export function App() {
-  const [role, setRole] = useState<Role>('admin');
+  const [authSession, setAuthSession] = useState<AuthSession | null>(null);
+  const [role, setRole] = useState<Role>('sysadmin');
   const [tab, setTab] = useState(0);
   const [bigText, setBigText] = useState(false);
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
@@ -114,10 +190,14 @@ export function App() {
   const [confirmState, setConfirmState] = useState<ConfirmDialogState | null>(null);
   const [selectedStudentTab, setSelectedStudentTab] = useState<StudentSheetTab>('graduation');
 
+  const [notifications, setNotifications] = useState<{ id: number; text: string; time: string; read: boolean }[]>([
+    { id: 1, text: 'ยินดีต้อนรับสู่ PTN-Student-Care v3.0', time: 'เมื่อสักครู่', read: false },
+  ]);
+
   const showToast = (text: string, variant: ToastMessage['variant'] = 'success') => {
     const id = Date.now() + Math.random();
     setToasts((prev) => [...prev, { id, text, variant }]);
-    if (notificationsEnabled) {
+    if (notificationsEnabled && variant !== 'info') {
       setNotifications((prev) => [
         { id, text, time: new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' }), read: false },
         ...prev.slice(0, 14),
@@ -137,6 +217,7 @@ export function App() {
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>(() => loadLocalAuditLogs());
   const [staff, setStaff] = useState<TeacherStaff[]>(() => loadLocalStaff());
   const [school, setSchool] = useState<SchoolProfile>(() => loadLocalSchoolProfile());
+  const [adminCredential, setAdminCredential] = useState<AdminCredential | null>(() => loadAdminCredential());
   const [ethicsAccepted, setEthicsAccepted] = useState<boolean>(() => loadEthicsAccepted());
   const [roomUpdates, setRoomUpdates] = useState<Record<string, number>>(() => {
     const cached = loadLocalRoomUpdates();
@@ -146,31 +227,51 @@ export function App() {
   const [activeStaffId, setActiveStaffId] = useState<string>('');
   const [activeStudentCode, setActiveStudentCode] = useState<string>(() => students[0]?.code || '');
   const [activeParentChildCode, setActiveParentChildCode] = useState<string>(() => students[0]?.code || '');
+  const [deepLinkCode, setDeepLinkCode] = useState<string>('');
   const [selectedStudentId, setSelectedStudentId] = useState<string | null>(null);
   const [adminTimelineStudentId, setAdminTimelineStudentId] = useState<string | null>(null);
   const [skippedOnboardingKeys, setSkippedOnboardingKeys] = useState<Record<string, boolean>>({});
-  const [loginModalOpen, setLoginModalOpen] = useState(false);
   const [guideModalOpen, setGuideModalOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
-  const [notifications, setNotifications] = useState<{ id: number; text: string; time: string; read: boolean }[]>([
-    { id: 1, text: 'ยินดีต้อนรับสู่ PTN-Student-Care v3.0 (คำสั่ง รร. ที่ 56/2569)', time: 'เมื่อสักครู่', read: false },
-  ]);
   const [liffStatus, setLiffStatus] = useState<string>('');
 
-  // LINE LIFF / URL Deep-Link Auto-Routing (e.g. ?role=parent&code=3649)
+  // LINE LIFF / URL Deep-Link prefill (ONLY prefills code — NEVER bypasses auth role!)
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
-    const r = params.get('role') as Role | null;
     const code = params.get('code');
-    if (r && ['sysadmin', 'admin', 'teacher', 'student', 'parent'].includes(r)) {
-      setRole(r);
-      setTab(0);
-    }
-    if (code) {
-      setActiveStudentCode(code);
-      setActiveParentChildCode(code);
+    if (code && /^[A-Za-z0-9_-]{3,32}$/.test(code)) {
+      setDeepLinkCode(code);
     }
   }, []);
+
+  // Restore signed Firebase Auth session securely via onAuthStateChanged (never unsigned sessionStorage)
+  useEffect(() => {
+    return subscribeFirebaseAuth(staff, (session) => {
+      setAuthSession((prev) => prev || session);
+      setRole(session.role);
+      if (session.staffId) setActiveStaffId(session.staffId);
+      if (session.studentCode) {
+        setActiveStudentCode(session.studentCode);
+        setActiveParentChildCode(session.studentCode);
+      }
+    });
+  }, []);
+
+  // Load Firestore data when authenticated via Firebase Auth in Live Mode
+  useEffect(() => {
+    if (authSession?.mode === 'firebase' && !demoMode && isFirebaseConfigured) {
+      loadFirestoreAppData(authSession).then((remote) => {
+        if (remote.error) {
+          showToast(remote.error, 'warning');
+          return;
+        }
+        if (remote.students?.length) setStudents(remote.students);
+        if (remote.staff?.length) setStaff(remote.staff);
+        if (remote.school) setSchool(remote.school);
+        if (remote.config) setConfig(remote.config);
+      });
+    }
+  }, [authSession, demoMode]);
 
   const selectedStudent = useMemo(
     () => students.find((s) => s.id === selectedStudentId) || null,
@@ -182,23 +283,44 @@ export function App() {
     [students, adminTimelineStudentId]
   );
 
-  const activeStudent = useMemo(
-    () => students.find((s) => s.code === activeStudentCode) || students[0],
-    [students, activeStudentCode]
-  );
+  const activeStudent = useMemo(() => {
+    const targetCode = authSession?.role === 'student' && authSession.studentCode
+      ? authSession.studentCode
+      : activeStudentCode;
+    return students.find((s) => s.code === targetCode) || students[0];
+  }, [students, activeStudentCode, authSession]);
 
-  const parentChildren = useMemo(() => students.slice(0, 2), [students]);
-  const activeParentChild = useMemo(
-    () => students.find((s) => s.code === activeParentChildCode) || students[0],
-    [students, activeParentChildCode]
-  );
+  const activeParentChild = useMemo(() => {
+    const targetCode = authSession?.role === 'parent' && authSession.studentCode
+      ? authSession.studentCode
+      : activeParentChildCode;
+    return students.find((s) => s.code === targetCode) || students[0];
+  }, [students, activeParentChildCode, authSession]);
 
-  useEffect(() => { saveLocalStudents(students); }, [students]);
-  useEffect(() => { saveLocalConfig(config); }, [config]);
+  const parentChildren = useMemo(() => {
+    if (authSession?.role === 'parent' && activeParentChild) {
+      return [activeParentChild];
+    }
+    return students.slice(0, 1);
+  }, [students, authSession, activeParentChild]);
+
+  useEffect(() => {
+    if (authSession?.mode === 'firebase' && !demoMode) return;
+    saveLocalStudents(students, {
+      stripSensitive: false,
+      onError: (msg) => showToast(msg, 'warning'),
+    });
+  }, [students, demoMode, authSession]);
+
+  useEffect(() => { saveLocalConfig(config, (msg) => showToast(msg, 'warning')); }, [config]);
   useEffect(() => { saveLocalAuditLogs(auditLogs); }, [auditLogs]);
   useEffect(() => { saveLocalRoomUpdates(roomUpdates); }, [roomUpdates]);
-  useEffect(() => { saveLocalStaff(staff); }, [staff]);
-  useEffect(() => { saveLocalSchoolProfile(school); }, [school]);
+  useEffect(() => {
+    if (authSession?.mode === 'firebase' && !demoMode) return;
+    saveLocalStaff(staff, (msg) => showToast(msg, 'warning'));
+  }, [staff, demoMode, authSession]);
+  useEffect(() => { saveLocalSchoolProfile(school, (msg) => showToast(msg, 'warning')); }, [school]);
+  useEffect(() => { saveAdminCredential(adminCredential); }, [adminCredential]);
 
   useEffect(() => {
     document.body.classList.toggle('big-text', bigText || role === 'parent');
@@ -230,17 +352,70 @@ export function App() {
       action,
     };
     setAuditLogs((prev) => [entry, ...prev]);
+    if (!demoMode && authSession?.mode === 'firebase') {
+      void syncAuditLogToFirestore(entry);
+    }
   };
 
   const handleRoleSwitch = (nextRole: Role) => {
+    if (!authSession?.isAdmin) return;
+    if (nextRole !== 'sysadmin' && nextRole !== 'admin') return;
     setRole(nextRole);
     setTab(0);
   };
 
+  const handleLoginSuccess = (session: AuthSession) => {
+    setAuthSession(session);
+    setRole(session.role);
+    setTab(0);
+    if (session.staffId) setActiveStaffId(session.staffId);
+    else setActiveStaffId('');
+    if (session.studentCode) {
+      setActiveStudentCode(session.studentCode);
+      setActiveParentChildCode(session.studentCode);
+    }
+    appendAudit(`เข้าสู่ระบบ (${session.mode}): ${session.displayName}`, session.role);
+    showToast(`ยินดีต้อนรับ ${session.displayName}`);
+  };
+
+  const handleLogout = async () => {
+    await logoutFirebase();
+    appendAudit(`ออกจากระบบ: ${authSession?.displayName || ''}`, role);
+    setAuthSession(null);
+    setSelectedStudentId(null);
+    setAdminTimelineStudentId(null);
+    setActiveStaffId('');
+    setTab(0);
+    showToast('ออกจากระบบเรียบร้อยแล้ว', 'info');
+  };
+
   const handleUpdateStudent = (updated: Student, auditAction?: string, toastMsg?: string) => {
     setStudents((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+    if (!demoMode && authSession?.mode === 'firebase') {
+      void syncStudentToFirestore(updated);
+    }
     if (auditAction) appendAudit(auditAction);
     if (toastMsg) showToast(toastMsg);
+  };
+
+  const handleSetStudentPassword = async (
+    studentId: string,
+    kind: 'student' | 'parent',
+    password: string
+  ) => {
+    const target = students.find((s) => s.id === studentId);
+    if (!target) return;
+    const salt = generateSalt();
+    const hash = await hashPassword(password, salt);
+    const updated: Student =
+      kind === 'student'
+        ? { ...target, studentPasswordHash: hash, studentPasswordSalt: salt }
+        : { ...target, parentPasswordHash: hash, parentPasswordSalt: salt };
+    handleUpdateStudent(
+      updated,
+      `Admin กำหนดรหัสผ่าน${kind === 'student' ? 'นักเรียน' : 'ผู้ปกครอง'} ให้ ${target.name} (${target.code})`,
+      `บันทึกรหัสผ่าน${kind === 'student' ? 'นักเรียน' : 'ผู้ปกครอง'}ของ ${target.name} แล้ว`
+    );
   };
 
   const handleBulkAssign = (studentIds: string[], pathwayIndex: number) => {
@@ -302,8 +477,8 @@ export function App() {
     const fresh = buildRealSeedStudents();
     setStudents(fresh);
     setRoomUpdates(buildInitialRoomUpdates(fresh));
-    appendAudit(`โหลดข้อมูลรายชื่อจริง ม.1–ม.6 ปี 69 (${fresh.length} คน)`);
-    showToast(`โหลดรายชื่อจริง ม.1–ม.6 ปี 69 (${fresh.length} คน) เรียบร้อยแล้ว`);
+    appendAudit(`โหลดข้อมูลตัวอย่างครบ 18 ห้อง (${fresh.length} คน)`);
+    showToast(`โหลดข้อมูลตัวอย่าง 18 ห้อง (${fresh.length} คน) เรียบร้อยแล้ว`);
   };
 
   const handleExportBackup = () => {
@@ -320,14 +495,37 @@ export function App() {
 
   const handleImportBackup = (jsonText: string) => {
     try {
-      const data = JSON.parse(jsonText);
-      if (Array.isArray(data.students)) setStudents(data.students);
-      if (Array.isArray(data.staff)) setStaff(data.staff);
-      if (data.school) setSchool(data.school);
-      if (data.config) setConfig(data.config);
+      const parsed = stripDangerousKeys(JSON.parse(jsonText)) as Record<string, unknown>;
+      if (!parsed || typeof parsed !== 'object') {
+        throw new Error('รูปแบบไฟล์ไม่ถูกต้อง');
+      }
+      if (Array.isArray(parsed.students)) {
+        const validStudents = parsed.students.filter(isValidStudentLike);
+        if (validStudents.length === 0 && parsed.students.length > 0) {
+          throw new Error('โครงสร้างข้อมูลนักเรียนไม่ถูกต้อง');
+        }
+        setStudents(validStudents);
+      }
+      if (Array.isArray(parsed.staff)) {
+        const validStaff = parsed.staff.filter(isValidStaffLike);
+        if (validStaff.length > 0) setStaff(validStaff);
+      }
+      if (parsed.school && typeof parsed.school === 'object') {
+        const sc = parsed.school as Partial<SchoolProfile>;
+        if (typeof sc.schoolName === 'string') {
+          setSchool({ ...school, ...sc });
+        }
+      }
+      if (parsed.config && typeof parsed.config === 'object') {
+        const cfg = parsed.config as Partial<RiskConfig>;
+        if (typeof cfg.minAttendancePct === 'number') {
+          setConfig({ ...config, ...cfg });
+        }
+      }
       appendAudit('กู้คืนข้อมูลทั้งระบบจากไฟล์สำรอง (.json)', 'sysadmin');
-    } catch {
-      alert('ไฟล์สำรองข้อมูลไม่ถูกต้อง');
+      showToast('กู้คืนข้อมูลจากไฟล์สำรองเรียบร้อยแล้ว');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'ไฟล์สำรองข้อมูลไม่ถูกต้อง', 'warning');
     }
   };
 
@@ -347,9 +545,35 @@ export function App() {
       }))
     );
     appendAudit(`บันทึก Longitudinal Cohort Snapshot ภาคเรียน ${termLabel}`, 'sysadmin');
+    showToast(`บันทึก Snapshot ภาคเรียน ${termLabel} แล้ว`);
   };
 
+  // Strict Authentication Gate: unauthenticated visitors see ONLY the Login Screen
+  if (!authSession) {
+    return (
+      <>
+        <LoginModal
+          open={true}
+          blocking={true}
+          initialCode={deepLinkCode}
+          staff={staff}
+          students={students}
+          adminCredential={adminCredential}
+          onClose={() => {}}
+          onSuccess={handleLoginSuccess}
+        />
+        <ClayToastContainer
+          toasts={toasts}
+          onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
+        />
+      </>
+    );
+  }
+
   const currentTabs = ROLE_TABS[role];
+  const canSwitchAdminViews = Boolean(authSession.isAdmin);
+  const lockedStaffId =
+    authSession.role === 'teacher' && authSession.staffId ? authSession.staffId : undefined;
 
   return (
     <div className="min-h-screen flex flex-col md:flex-row p-3 sm:p-5 gap-5 pb-24 md:pb-5 max-w-[1440px] mx-auto">
@@ -366,24 +590,32 @@ export function App() {
             </div>
           </div>
 
-          {/* 5-Role Switcher */}
+          {/* Role / Access Section (Admin switches sysadmin<->admin; others locked to authenticated role) */}
           <div className="mb-6">
             <div className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold mb-2 px-2">
-              มุมมองบทบาท (RBAC 5 สิทธิ์)
+              สิทธิ์ผู้ใช้งานปัจจุบัน
             </div>
-            <div className="grid grid-cols-2 gap-1.5">
-              {(Object.keys(ROLE_LABELS) as Role[]).map((r) => (
-                <button
-                  key={r}
-                  onClick={() => handleRoleSwitch(r)}
-                  className={`px-2.5 py-2 rounded-xl text-xs font-semibold transition ${
-                    r === 'sysadmin' ? 'col-span-2' : ''
-                  } ${role === r ? 'clay-sidebar-pill-active' : 'text-slate-300 hover:bg-white/10'}`}
-                >
-                  {ROLE_LABELS[r]}
-                </button>
-              ))}
-            </div>
+            {canSwitchAdminViews ? (
+              <div className="grid grid-cols-2 gap-1.5">
+                {(['sysadmin', 'admin'] as Role[]).map((r) => (
+                  <button
+                    key={r}
+                    type="button"
+                    onClick={() => handleRoleSwitch(r)}
+                    className={`px-2.5 py-2 rounded-xl text-xs font-semibold transition ${
+                      role === r ? 'clay-sidebar-pill-active' : 'text-slate-300 hover:bg-white/10'
+                    }`}
+                  >
+                    {ROLE_LABELS[r]}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <div className="rounded-2xl bg-white/10 px-3 py-2.5 text-xs space-y-0.5">
+                <div className="font-bold text-[#92C2C2]">{ROLE_LABELS[role]}</div>
+                <div className="text-[11px] text-slate-200 truncate">{authSession.displayName}</div>
+              </div>
+            )}
           </div>
 
           <div className="space-y-1.5">
@@ -393,6 +625,7 @@ export function App() {
             {currentTabs.map((item, idx) => (
               <button
                 key={item.label}
+                type="button"
                 onClick={() => setTab(idx)}
                 className={`w-full flex items-center gap-3 px-4 py-3 rounded-full text-sm font-semibold transition ${
                   tab === idx ? 'clay-sidebar-pill-active' : 'text-slate-200/85 hover:bg-white/10'
@@ -410,17 +643,17 @@ export function App() {
             <div className="flex items-center justify-between">
               <span className="flex items-center gap-1.5 font-semibold text-[#92C2C2]">
                 <Database className="w-3.5 h-3.5" />
-                {demoMode ? 'Demo Mode' : 'Live Firebase'}
+                {demoMode ? 'Local Mode' : 'Live Firebase'}
               </span>
               <ClaySwitch
                 checked={!demoMode}
                 onChange={(live) => {
                   if (live && !isFirebaseConfigured) {
-                    showToast('ยังไม่ได้ตั้งค่า Firebase .env จึงใช้งาน Demo Mode ต่อ', 'warning');
+                    showToast('ยังไม่ได้ตั้งค่า Firebase .env จึงใช้งาน Local Mode ต่อ', 'warning');
                     return;
                   }
                   setDemoMode(!live);
-                  showToast(live ? 'สลับเป็นโหมด Live Firebase' : 'สลับเป็นโหมด Demo (Local)', 'info');
+                  showToast(live ? 'สลับเป็นโหมด Live Firebase' : 'สลับเป็นโหมด Local', 'info');
                 }}
               />
             </div>
@@ -456,22 +689,28 @@ export function App() {
               ระบบดูแลช่วยเหลือและติดตามความพร้อมจบการศึกษา
             </h2>
             <p className="text-xs sm:text-sm text-slate-300 mt-1">
-              ปีการศึกษา {school.academicYear} ภาคเรียนที่ {school.term} · PTN CARE · 1 โรงเรียน 3 รูปแบบ
+              ปีการศึกษา {school.academicYear} ภาคเรียนที่ {school.term} · PTN CARE · ผู้ใช้: {authSession.displayName}
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <select
-              value={role}
-              onChange={(e) => handleRoleSwitch(e.target.value as Role)}
-              className="md:hidden rounded-full bg-white/15 text-white text-xs font-semibold px-3 py-2 border border-white/20"
-            >
-              {(Object.keys(ROLE_LABELS) as Role[]).map((r) => (
-                <option key={r} value={r} className="text-slate-900">
-                  {ROLE_LABELS[r]}
-                </option>
-              ))}
-            </select>
+            {canSwitchAdminViews && (
+              <select
+                id="mobile-admin-role"
+                name="mobileAdminRole"
+                aria-label="สลับมุมมอง Admin"
+                value={role}
+                onChange={(e) => handleRoleSwitch(e.target.value as Role)}
+                className="md:hidden rounded-full bg-white/15 text-white text-xs font-semibold px-3 py-2 border border-white/20"
+              >
+                <option value="sysadmin" className="text-slate-900">แอดมินระบบ</option>
+                <option value="admin" className="text-slate-900">ผู้บริหาร</option>
+              </select>
+            )}
+
+            <span className="md:hidden rounded-full bg-white/12 px-3 py-1.5 text-[11px] font-semibold border border-white/15">
+              {demoMode ? 'Local' : 'Live Firebase'}
+            </span>
 
             <div className="rounded-full bg-white/12 px-3.5 py-1.5 border border-white/15 flex items-center gap-2">
               {theme === 'dark' ? <Moon className="w-4 h-4 text-[#F472B6]" /> : <Sun className="w-4 h-4 text-amber-300" />}
@@ -515,16 +754,16 @@ export function App() {
                 )}
               </button>
               {notifOpen && (
-                <div className="absolute right-0 mt-2 w-72 rounded-2xl bg-[#ECF3F7] text-[#2B3E50] shadow-2xl border border-white p-3 z-50 space-y-2">
+                <div className="absolute right-0 mt-2 w-72 rounded-2xl clay-modal shadow-2xl p-3 z-50 space-y-2">
                   <div className="text-xs font-bold flex justify-between">
                     <span>ศูนย์แจ้งเตือน</span>
-                    <button onClick={() => setNotifOpen(false)} className="text-[#4A7C82]">ปิด</button>
+                    <button type="button" onClick={() => setNotifOpen(false)} className="text-[#22D3EE]">ปิด</button>
                   </div>
                   <div className="max-h-56 overflow-y-auto space-y-1.5 text-xs">
                     {notifications.map((n) => (
-                      <div key={n.id} className="rounded-xl bg-white/80 p-2">
+                      <div key={n.id} className="rounded-xl bg-white/10 p-2">
                         <div className="font-medium">{n.text}</div>
-                        <div className="text-[10px] text-slate-500 mt-0.5">{n.time}</div>
+                        <div className="text-[10px] opacity-70 mt-0.5">{n.time}</div>
                       </div>
                     ))}
                   </div>
@@ -542,30 +781,41 @@ export function App() {
               <BookOpen className="w-3.5 h-3.5" /> คู่มือใช้งาน
             </button>
 
-            {/* School SSO / Firebase Login Button */}
+            {/* Logout Button */}
             <button
               type="button"
-              onClick={() => setLoginModalOpen(true)}
+              onClick={() => void handleLogout()}
               className="clay-btn-primary px-3.5 py-2 text-xs font-semibold inline-flex items-center gap-1.5"
             >
-              <LogIn className="w-3.5 h-3.5" /> เข้าสู่ระบบ
+              <LogOut className="w-3.5 h-3.5" /> ออกจากระบบ
             </button>
           </div>
         </header>
 
         <div className="flex-1">
-          {role === 'sysadmin' && (
+          {role === 'sysadmin' && authSession.isAdmin && (
             <SysAdminView
               tab={tab}
               staff={staff}
               school={school}
               students={students}
+              adminCredential={adminCredential}
+              onUpdateAdminCredential={(next) => {
+                setAdminCredential(next);
+                appendAudit('Admin เปลี่ยนรหัสผ่านผู้ดูแลระบบเรียบร้อยแล้ว', 'sysadmin');
+                showToast('เปลี่ยนรหัสผ่าน Admin เรียบร้อยแล้ว');
+              }}
               onUpdateStaff={(next, action) => {
                 setStaff(next);
                 appendAudit(action, 'sysadmin');
                 showToast(action);
               }}
+              onSetStudentPassword={handleSetStudentPassword}
               onAddStudent={(code, name, room, parentPhone) => {
+                if (!/^[A-Za-z0-9_-]{3,32}$/.test(code)) {
+                  showToast('รหัสนักเรียนต้องเป็นตัวเลขหรือตัวอักษร 3–32 ตัว (ห้ามมีอักขระพิเศษ)', 'warning');
+                  return;
+                }
                 if (students.some((s) => s.code === code)) {
                   showToast(`รหัสนักเรียน ${code} มีอยู่ในระบบแล้ว`, 'warning');
                   return;
@@ -643,6 +893,7 @@ export function App() {
                   );
                 }
               }}
+              onNotify={showToast}
             />
           )}
 
@@ -652,6 +903,7 @@ export function App() {
               students={students}
               staff={staff}
               activeStaffId={activeStaffId}
+              lockedStaffId={lockedStaffId}
               onChangeActiveStaff={setActiveStaffId}
               config={config}
               onSelectStudent={(s, initialTab = 'graduation') => {
@@ -676,10 +928,11 @@ export function App() {
               onTogglePlanDone={handleTogglePlanDone}
               onImportStudents={handleImportStudents}
               onLoadRealSeed={handleLoadRealSeed}
+              onNotify={showToast}
             />
           )}
 
-          {role === 'admin' && (
+          {role === 'admin' && authSession.isAdmin && (
             <AdminView
               tab={tab}
               students={students}
@@ -725,6 +978,7 @@ export function App() {
               student={activeStudent}
               allStudents={students}
               onSwitchStudent={setActiveStudentCode}
+              locked={authSession.role === 'student'}
               config={config}
               onToggleGoal={(goalIdx, done) =>
                 handleUpdateStudent({
@@ -758,6 +1012,7 @@ export function App() {
               student={activeParentChild}
               childrenList={parentChildren}
               onSwitchChild={setActiveParentChildCode}
+              authenticatedParent={authSession.role === 'parent'}
               config={config}
               onUpdate={handleUpdateStudent}
             />
@@ -765,7 +1020,7 @@ export function App() {
         </div>
 
         <footer className="text-center text-xs text-slate-600 py-3">
-          PTN-Student-Care v2.0 · {school.schoolName} {school.affiliation} ·{' '}
+          PTN-Student-Care v3.0 · {school.schoolName} {school.affiliation} ·{' '}
           <span className="font-bold text-[#2B3E50]">Dev By Kru.gorthailand</span>
         </footer>
       </main>
@@ -775,6 +1030,7 @@ export function App() {
         {currentTabs.map((item, idx) => (
           <button
             key={item.label}
+            type="button"
             onClick={() => setTab(idx)}
             className={`flex flex-col items-center gap-0.5 px-3 py-1.5 rounded-full text-[11px] font-semibold transition ${
               tab === idx ? 'clay-sidebar-pill-active' : 'text-slate-300'
@@ -849,7 +1105,7 @@ export function App() {
 
       {role === 'parent' &&
         activeParentChild &&
-        activeParentChild.parentVerified &&
+        (authSession.role === 'parent' || activeParentChild.parentVerified) &&
         !(activeParentChild.guardians?.[0]?.photoUrl) &&
         !skippedOnboardingKeys[`par-${activeParentChild.code}`] && (
           <FaceCaptureModal
@@ -890,20 +1146,6 @@ export function App() {
         open={guideModalOpen}
         currentRole={role}
         onClose={() => setGuideModalOpen(false)}
-      />
-
-      {/* School SSO / Firebase Auth Login Modal */}
-      <LoginModal
-        open={loginModalOpen}
-        staff={staff}
-        onClose={() => setLoginModalOpen(false)}
-        onSuccess={(session) => {
-          setRole(session.role);
-          setTab(0);
-          if (session.staffId) setActiveStaffId(session.staffId);
-          appendAudit(`เข้าสู่ระบบ (${session.mode}): ${session.displayName}`, session.role);
-          showToast(`ยินดีต้อนรับ ${session.displayName}`);
-        }}
       />
 
       {/* Global Confirm Dialog */}

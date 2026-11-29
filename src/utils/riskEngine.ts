@@ -230,3 +230,27 @@ export function computeCalibrationText(students: Student[], cfg: RiskConfig): st
   const [low, high] = wilsonCI(hits, actualProblems);
   return `ตรวจพบ ${hits} จาก ${actualProblems} คนที่มีปัญหาจริง (ความแม่นยำ ${low}–${high}% ที่ความเชื่อมั่น 95% CI, n=${total})`;
 }
+
+export function buildSafeGoogleMapsUrl(
+  location: { lat?: number; lng?: number } | undefined,
+  mode: 'dir' | 'q' = 'dir'
+): string | null {
+  if (!location) return null;
+  const { lat, lng } = location;
+  if (
+    typeof lat !== 'number' ||
+    typeof lng !== 'number' ||
+    !Number.isFinite(lat) ||
+    !Number.isFinite(lng) ||
+    lat < -90 ||
+    lat > 90 ||
+    lng < -180 ||
+    lng > 180
+  ) {
+    return null;
+  }
+  const coords = encodeURIComponent(`${lat},${lng}`);
+  return mode === 'dir'
+    ? `https://www.google.com/maps/dir/?api=1&destination=${coords}`
+    : `https://www.google.com/maps?q=${coords}`;
+}

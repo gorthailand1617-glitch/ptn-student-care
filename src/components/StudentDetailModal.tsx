@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { HomeVisit, RiskConfig, Student, TeacherStaff } from '../types';
 import {
+  buildSafeGoogleMapsUrl,
   countOtherScreeningSignals,
   createSupportPlan,
   getEffectiveRisk,
@@ -170,6 +171,11 @@ export const StudentDetailModal: React.FC<Props> = ({
   const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (!file.type.startsWith('image/') || file.size > 5 * 1024 * 1024) {
+      setGpsMsg('กรุณาเลือกไฟล์รูปภาพขนาดไม่เกิน 5 MB');
+      e.target.value = '';
+      return;
+    }
     const compressed = await compressImageFile(file);
     setPhotoDataUrl(compressed);
   };
@@ -221,9 +227,13 @@ export const StudentDetailModal: React.FC<Props> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/50 backdrop-blur-xs">
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/70 backdrop-blur-xs"
+      role="dialog"
+      aria-modal="true"
+    >
       {/* Bottom Sheet / Drawer */}
-      <div className="w-full max-w-2xl max-h-[92vh] flex flex-col rounded-t-[28px] bg-[#CFDCE4] shadow-2xl border-t border-x border-white/70">
+      <div className="w-full max-w-2xl max-h-[92vh] flex flex-col rounded-t-[28px] clay-drawer">
         {/* Drag Handle */}
         <div className="pt-3 pb-1 flex justify-center">
           <div className="w-12 h-1.5 rounded-full bg-slate-400/60" />
@@ -335,7 +345,7 @@ export const StudentDetailModal: React.FC<Props> = ({
                 <div className="flex flex-wrap items-center gap-2 text-xs">
                   {student.parentPhone && (
                     <a
-                      href={`tel:${student.parentPhone}`}
+                      href={`tel:${student.parentPhone.replace(/[^0-9+]/g, '')}`}
                       className="clay-btn-primary px-3 py-1.5 text-xs font-semibold inline-flex items-center gap-1"
                     >
                       <Phone className="w-3.5 h-3.5" /> โทรผู้ปกครอง ({student.parentPhone})
@@ -343,15 +353,15 @@ export const StudentDetailModal: React.FC<Props> = ({
                   )}
                   {student.emergencyContactPhone && (
                     <a
-                      href={`tel:${student.emergencyContactPhone}`}
+                      href={`tel:${student.emergencyContactPhone.replace(/[^0-9+]/g, '')}`}
                       className="clay-btn-soft px-3 py-1.5 text-xs font-semibold inline-flex items-center gap-1"
                     >
                       <Phone className="w-3.5 h-3.5 text-[#4A7C82]" /> {student.emergencyContactName || 'สำรอง'} ({student.emergencyContactPhone})
                     </a>
                   )}
-                  {student.location && (
+                  {buildSafeGoogleMapsUrl(student.location, 'dir') && (
                     <a
-                      href={`https://www.google.com/maps/dir/?api=1&destination=${student.location.lat},${student.location.lng}`}
+                      href={buildSafeGoogleMapsUrl(student.location, 'dir')!}
                       target="_blank"
                       rel="noreferrer"
                       className="clay-btn-soft px-3 py-1.5 text-xs font-semibold inline-flex items-center gap-1 text-[#2B3E50]"
@@ -813,9 +823,9 @@ export const StudentDetailModal: React.FC<Props> = ({
                       <div>
                         <div className="font-bold text-[#2B3E50]">{v.date} · {v.status}</div>
                         <div className="text-slate-600">{v.contactName} {v.phone && `(${v.phone})`} {v.needs && `· ${v.needs}`}</div>
-                        {v.location && (
+                        {buildSafeGoogleMapsUrl(v.location, 'q') && (
                           <a
-                            href={`https://www.google.com/maps?q=${v.location.lat},${v.location.lng}`}
+                            href={buildSafeGoogleMapsUrl(v.location, 'q')!}
                             target="_blank"
                             rel="noreferrer"
                             className="inline-flex items-center gap-1 text-[#4A7C82] font-semibold mt-1 hover:underline"
