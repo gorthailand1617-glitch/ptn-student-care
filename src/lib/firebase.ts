@@ -36,7 +36,9 @@ if (isFirebaseConfigured) {
 export const firebaseApp: FirebaseApp | null = app;
 export const auth: Auth | null = app ? getAuth(app) : null;
 export const db: Firestore | null = app ? getFirestore(app) : null;
-export const storage: FirebaseStorage | null = app ? getStorage(app) : null;
+export const isFirebaseStorageEnabled = import.meta.env.VITE_ENABLE_FIREBASE_STORAGE === 'true';
+export const storage: FirebaseStorage | null =
+  app && isFirebaseStorageEnabled && firebaseConfig.storageBucket ? getStorage(app) : null;
 
 export async function seedAllDataToFirestore(
   students: Student[],

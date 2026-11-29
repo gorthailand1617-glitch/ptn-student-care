@@ -1,4 +1,5 @@
 import { ref, uploadString, getDownloadURL } from 'firebase/storage';
+import { isFirebaseStorageEnabled } from '../lib/firebase';
 import { auth, isFirebaseConfigured, storage } from '../services/dataService';
 
 const TARGET_SIZE = 400; // 400x400 px square
@@ -57,18 +58,40 @@ export function captureVideoFrameAsSquare(video: HTMLVideoElement, quality = 0.7
 
 /**
  * Dual-Mode Storage Helper:
- * - Firebase Mode: uploads to /students/{studentCode}/{fileName} and returns download URL
- * - Demo Mode: returns the compressed Base64 Data URL for localStorage persistence
+ * - Firebase Storage Mode (Blaze plan + VITE_ENABLE_FIREBASE_STORAGE=true):
+ *   uploads to /students/{studentCode}/{fileName} with a 10s timeout and returns download URL
+ * - Spark Plan / Local Mode (or on any Storage failure):
+ *   gracefully falls back to the compressed WebP/JPEG Base64 Data URL (400x400, <= ~80KB)
  */
 export async function storeProfilePhoto(
   studentCode: string,
   fileName: string,
   compressedDataUrl: string
 ): Promise<string> {
-  if (isFirebaseConfigured && storage && auth?.currentUser) {
-    const storageRef = ref(storage, `students/${studentCode}/${fileName}`);
-    await uploadString(storageRef, compressedDataUrl, 'data_url');
-    return getDownloadURL(storageRef);
+  if (!compressedDataUrl.startsWith('data:image/')) {
+    return '';
   }
+
+  if (isFirebaseConfigured && isFirebaseStorageEnabled && storage && auth?.currentUser) {
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const storageRef = ref(storage, `students/${studentCode}/${fileName}`);
+      const uploadTask = (async () => {
+        await uploadString(storageRef, compressedDataUrl, 'data_url');
+        return getDownloadURL(storageRef);
+      })();
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timeoutId = setTimeout(() => reject(new Error('Storage upload timeout')), 10000);
+      });
+      return await Promise.race([uploadTask, timeoutPromise]);
+    } catch {
+      return compressedDataUrl;
+    } finally {
+      if (timeoutId !== undefined) {
+        clearTimeout(timeoutId);
+      }
+    }
+  }
+
   return compressedDataUrl;
 }
