@@ -8,7 +8,7 @@ import {
 } from 'firebase/auth';
 import { auth, isFirebaseConfigured } from '../lib/firebase';
 import { AdminCredential, Role, Student, TeacherStaff } from '../types';
-import { getEnvAdminCredential, verifyPassword } from '../utils/passwordCrypto';
+import { getEnvAdminCredential, getEnvExecutiveCredential, verifyPassword } from '../utils/passwordCrypto';
 
 export interface AuthSession {
   mode: 'firebase' | 'school';
@@ -168,6 +168,36 @@ export async function loginAsAdmin(
     email: 'admin@ptn.ac.th',
     displayName: 'ผู้ดูแลระบบ (Admin)',
     role: 'sysadmin',
+    isAdmin: true,
+  };
+}
+
+export async function loginAsExecutive(
+  username: string,
+  password: string,
+  overrideCred?: AdminCredential | null
+): Promise<AuthSession> {
+  const userNorm = username.trim().toLowerCase();
+  const allowedIds = ['boss', 'boss@ptn.ac.th'];
+  if (!allowedIds.includes(userNorm)) {
+    throw new Error('ชื่อผู้ใช้ผู้บริหารไม่ถูกต้อง (ใช้ "Boss")');
+  }
+
+  const activeCred = overrideCred || getEnvExecutiveCredential();
+  if (!activeCred) {
+    throw new Error('ยังไม่ได้ตั้งค่าแฮชรหัสผ่านผู้บริหารในระบบ (.env.local)');
+  }
+
+  const ok = await verifyPassword(password, activeCred.salt, activeCred.hash);
+  if (!ok) {
+    throw new Error('รหัสผ่านผู้บริหารไม่ถูกต้อง');
+  }
+
+  return {
+    mode: 'school',
+    email: 'boss@ptn.ac.th',
+    displayName: 'ผู้บริหารโรงเรียน (Boss)',
+    role: 'admin',
     isAdmin: true,
   };
 }

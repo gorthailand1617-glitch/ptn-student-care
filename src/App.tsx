@@ -358,7 +358,7 @@ export function App() {
   };
 
   const handleRoleSwitch = (nextRole: Role) => {
-    if (!authSession?.isAdmin) return;
+    if (authSession?.role !== 'sysadmin') return;
     if (nextRole !== 'sysadmin' && nextRole !== 'admin') return;
     setRole(nextRole);
     setTab(0);
@@ -571,7 +571,7 @@ export function App() {
   }
 
   const currentTabs = ROLE_TABS[role];
-  const canSwitchAdminViews = Boolean(authSession.isAdmin);
+  const canSwitchAdminViews = authSession.role === 'sysadmin';
   const lockedStaffId =
     authSession.role === 'teacher' && authSession.staffId ? authSession.staffId : undefined;
 
@@ -793,7 +793,7 @@ export function App() {
         </header>
 
         <div className="flex-1">
-          {role === 'sysadmin' && authSession.isAdmin && (
+          {role === 'sysadmin' && authSession.role === 'sysadmin' && (
             <SysAdminView
               tab={tab}
               staff={staff}
@@ -1079,29 +1079,25 @@ export function App() {
         />
       )}
 
-      {/* First-Time Face Capture Onboarding for Student & Parent */}
-      {role === 'student' &&
-        activeStudent &&
-        !activeStudent.studentPhotoUrl &&
-        !skippedOnboardingKeys[`stu-${activeStudent.code}`] && (
-          <FaceCaptureModal
-            open={true}
-            title="ถ่ายภาพยืนยันตัวตนนักเรียน (ครั้งแรก)"
-            subtitle="ช่วยให้งานดูแลช่วยเหลือและครูที่ปรึกษาจำใบหน้าเธอได้ง่ายขึ้น"
-            studentCode={activeStudent.code}
-            storageFileName="student.webp"
-            onSkip={() =>
-              setSkippedOnboardingKeys((prev) => ({ ...prev, [`stu-${activeStudent.code}`]: true }))
-            }
-            onComplete={(photoUrl) => {
-              handleUpdateStudent(
-                { ...activeStudent, studentPhotoUrl: photoUrl },
-                `นักเรียนถ่ายภาพยืนยันตัวตนครั้งแรก (${activeStudent.code})`,
-                'บันทึกรูปโปรไฟล์นักเรียนเรียบร้อยแล้ว'
-              );
-            }}
-          />
-        )}
+      {/* First-Time Face Capture Onboarding: Mandatory for Student (Registry Photo) & Optional for Parent */}
+      {role === 'student' && activeStudent && !activeStudent.studentPhotoUrl && (
+        <FaceCaptureModal
+          open={true}
+          required={true}
+          title="สแกนใบหน้าลงทะเบียนนักเรียน (ครั้งแรก)"
+          subtitle="ระบบจะบันทึกภาพใบหน้าลงในทะเบียนประวัตินักเรียนรายบุคคล (จำเป็นสำหรับเข้าใช้งานครั้งแรก)"
+          studentCode={activeStudent.code}
+          storageFileName="student.webp"
+          onSkip={() => {}}
+          onComplete={(photoUrl) => {
+            handleUpdateStudent(
+              { ...activeStudent, studentPhotoUrl: photoUrl },
+              `นักเรียนสแกนใบหน้าลงทะเบียนรายบุคคลครั้งแรก (${activeStudent.code})`,
+              'บันทึกภาพใบหน้าเข้าทะเบียนรายบุคคลเรียบร้อยแล้ว'
+            );
+          }}
+        />
+      )}
 
       {role === 'parent' &&
         activeParentChild &&

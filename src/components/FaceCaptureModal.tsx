@@ -9,6 +9,7 @@ import { PhotoSource } from '../types';
 
 interface Props {
   open: boolean;
+  required?: boolean;
   title: string;
   subtitle?: string;
   studentCode: string;
@@ -19,6 +20,7 @@ interface Props {
 
 export const FaceCaptureModal: React.FC<Props> = ({
   open,
+  required = false,
   title,
   subtitle,
   studentCode,
@@ -121,10 +123,19 @@ export const FaceCaptureModal: React.FC<Props> = ({
             <h3 className="text-base sm:text-lg font-bold text-[#2B3E50]">{title}</h3>
             {subtitle && <p className="text-xs text-slate-600 mt-0.5">{subtitle}</p>}
           </div>
-          <button onClick={onSkip} className="clay-btn-soft p-1.5 text-slate-600" aria-label="ปิด">
-            <X className="w-4 h-4" />
-          </button>
+          {!required && (
+            <button onClick={onSkip} className="clay-btn-soft p-1.5 text-slate-600" aria-label="ปิด">
+              <X className="w-4 h-4" />
+            </button>
+          )}
         </div>
+
+        {required && (
+          <div className="rounded-2xl bg-cyan-500/15 border border-cyan-400/35 px-3 py-2 text-xs font-semibold text-[#2B3E50] flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 shrink-0 text-[#4A7C82]" />
+            <span>จำเป็นสำหรับการเข้าสู่ระบบครั้งแรก · ใช้จัดทำทะเบียนประวัตินักเรียนรายบุคคล</span>
+          </div>
+        )}
 
         {/* Camera / Preview Viewport with Face Oval Guide */}
         <div className="relative w-64 h-64 mx-auto rounded-3xl overflow-hidden bg-[#2B3E50] flex items-center justify-center shadow-inner border-2 border-white">
@@ -149,7 +160,7 @@ export const FaceCaptureModal: React.FC<Props> = ({
         {cameraError && <p className="text-xs text-rose-600 text-center">{cameraError}</p>}
 
         {/* PDPA Consent Checkbox */}
-        <label className="flex items-start gap-2 text-xs text-slate-700 bg-white/75 rounded-2xl p-3 cursor-pointer">
+        <label className="clay-card-light flex items-start gap-2 text-xs text-slate-700 rounded-2xl p-3 cursor-pointer">
           <input
             type="checkbox"
             checked={consentChecked}
@@ -184,7 +195,7 @@ export const FaceCaptureModal: React.FC<Props> = ({
           ) : (
             <div className="grid grid-cols-2 gap-2">
               <button onClick={startCamera} className="clay-btn-primary py-2.5 text-xs font-bold inline-flex items-center justify-center gap-1.5">
-                <Camera className="w-4 h-4" /> ถ่ายภาพตอนนี้
+                <Camera className="w-4 h-4" /> เปิดกล้องสแกนใบหน้า
               </button>
               <label className="clay-btn-soft py-2.5 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer">
                 <Upload className="w-4 h-4 text-[#4A7C82]" /> เลือกจากคลังภาพ
@@ -193,9 +204,11 @@ export const FaceCaptureModal: React.FC<Props> = ({
             </div>
           )}
 
-          <button onClick={onSkip} className="w-full py-1.5 text-xs font-semibold text-slate-500 hover:text-slate-700">
-            ข้ามไปก่อน
-          </button>
+          {!required && (
+            <button onClick={onSkip} className="w-full py-1.5 text-xs font-semibold text-slate-500 hover:text-slate-700">
+              ข้ามไปก่อน
+            </button>
+          )}
         </div>
       </div>
     </div>

@@ -77,3 +77,10 @@ export function getEnvAdminCredential(): AdminCredential | null {
   if (!salt || !hash) return null;
   return { salt, hash, updatedAt: 'env' };
 }
+
+export function getEnvExecutiveCredential(): AdminCredential | null {
+  const salt = (import.meta.env.VITE_EXECUTIVE_PASSCODE_SALT || '').trim();
+  const hash = (import.meta.env.VITE_EXECUTIVE_PASSCODE_HASH || '').trim();
+  if (!salt || !hash) return null;
+  return { salt, hash, updatedAt: 'env' };
+}

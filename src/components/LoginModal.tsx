@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { Lock, Mail, LogIn, X, ShieldCheck, UserCheck, GraduationCap, Users } from 'lucide-react';
+import { Lock, Mail, LogIn, X, ShieldCheck, Briefcase, UserCheck, GraduationCap, Users } from 'lucide-react';
 import { AdminCredential, Student, TeacherStaff } from '../types';
 import { isFirebaseConfigured } from '../services/dataService';
 import {
   AuthSession,
   loginAsAdmin,
+  loginAsExecutive,
   loginAsStaff,
   loginAsStudentOrParent,
   loginWithEmail,
@@ -22,7 +23,7 @@ interface Props {
   onSuccess: (session: AuthSession) => void;
 }
 
-type LoginTab = 'admin' | 'staff' | 'student_parent';
+type LoginTab = 'admin' | 'executive' | 'staff' | 'student_parent';
 
 export const LoginModal: React.FC<Props> = ({
   open,
@@ -64,6 +65,8 @@ export const LoginModal: React.FC<Props> = ({
       setUsername(initialCode);
     } else if (loginTab === 'admin') {
       setUsername('admin');
+    } else if (loginTab === 'executive') {
+      setUsername('Boss');
     } else {
       setUsername('');
     }
@@ -87,6 +90,7 @@ export const LoginModal: React.FC<Props> = ({
     setError('');
     setPassword('');
     if (next === 'admin') setUsername('admin');
+    else if (next === 'executive') setUsername('Boss');
     else if (next === 'student_parent') setUsername(initialCode || '');
     else setUsername('');
   };
@@ -104,6 +108,8 @@ export const LoginModal: React.FC<Props> = ({
       let session: AuthSession;
       if (loginTab === 'admin') {
         session = await loginAsAdmin(username, password, adminCredential);
+      } else if (loginTab === 'executive') {
+        session = await loginAsExecutive(username, password);
       } else if (loginTab === 'staff') {
         // Support school PBKDF2 password first, then Firebase Email/Password if configured
         const matchedLocal = staff.find(
@@ -197,40 +203,51 @@ export const LoginModal: React.FC<Props> = ({
           )}
         </div>
 
-        {/* 3-Mode Account Tabs */}
-        <div className="grid grid-cols-3 gap-1.5" role="tablist" aria-label="ประเภทผู้ใช้งาน">
+        {/* 4-Mode Account Tabs */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5" role="tablist" aria-label="ประเภทผู้ใช้งาน">
           <button
             type="button"
             role="tab"
             aria-selected={loginTab === 'admin'}
             onClick={() => handleTabChange('admin')}
-            className={`py-2 px-2 rounded-full text-xs font-bold transition inline-flex items-center justify-center gap-1 ${
+            className={`py-2 px-2 rounded-full text-xs font-bold whitespace-nowrap transition inline-flex items-center justify-center gap-1 ${
               loginTab === 'admin' ? 'clay-btn-primary' : 'clay-btn-soft'
             }`}
           >
-            <ShieldCheck className="w-3.5 h-3.5" /> Admin
+            <ShieldCheck className="w-3.5 h-3.5 shrink-0" /> Admin
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={loginTab === 'executive'}
+            onClick={() => handleTabChange('executive')}
+            className={`py-2 px-2 rounded-full text-xs font-bold whitespace-nowrap transition inline-flex items-center justify-center gap-1 ${
+              loginTab === 'executive' ? 'clay-btn-primary' : 'clay-btn-soft'
+            }`}
+          >
+            <Briefcase className="w-3.5 h-3.5 shrink-0" /> ผู้บริหาร
           </button>
           <button
             type="button"
             role="tab"
             aria-selected={loginTab === 'staff'}
             onClick={() => handleTabChange('staff')}
-            className={`py-2 px-2 rounded-full text-xs font-bold transition inline-flex items-center justify-center gap-1 ${
+            className={`py-2 px-2 rounded-full text-xs font-bold whitespace-nowrap transition inline-flex items-center justify-center gap-1 ${
               loginTab === 'staff' ? 'clay-btn-primary' : 'clay-btn-soft'
             }`}
           >
-            <UserCheck className="w-3.5 h-3.5" /> ครู/บุคลากร
+            <UserCheck className="w-3.5 h-3.5 shrink-0" /> ครู/บุคลากร
           </button>
           <button
             type="button"
             role="tab"
             aria-selected={loginTab === 'student_parent'}
             onClick={() => handleTabChange('student_parent')}
-            className={`py-2 px-2 rounded-full text-xs font-bold transition inline-flex items-center justify-center gap-1 ${
+            className={`py-2 px-2 rounded-full text-xs font-bold whitespace-nowrap transition inline-flex items-center justify-center gap-1 ${
               loginTab === 'student_parent' ? 'clay-btn-primary' : 'clay-btn-soft'
             }`}
           >
-            <Users className="w-3.5 h-3.5" /> นร./ผปค.
+            <Users className="w-3.5 h-3.5 shrink-0" /> นร./ผปค.
           </button>
         </div>
 
@@ -262,8 +279,10 @@ export const LoginModal: React.FC<Props> = ({
             <label htmlFor="login-username" className="block text-xs font-semibold mb-1">
               {loginTab === 'admin'
                 ? 'ชื่อผู้ใช้ Admin'
+                : loginTab === 'executive'
+                ? 'ชื่อผู้ใช้ผู้บริหาร'
                 : loginTab === 'staff'
-                ? 'อีเมลโรงเรียน หรือ ชื่อครูที่ลงทะเบียน'
+                ? 'อีเมลโรงเรียน หรือ รหัสบัญชีบุคลากร'
                 : 'เลขประจำตัวนักเรียน'}
             </label>
             <div className="relative">
@@ -279,6 +298,8 @@ export const LoginModal: React.FC<Props> = ({
                 placeholder={
                   loginTab === 'admin'
                     ? 'admin'
+                    : loginTab === 'executive'
+                    ? 'Boss'
                     : loginTab === 'staff'
                     ? 'เช่น teacher1@ptn.ac.th'
                     : 'กรอกเลขประจำตัวนักเรียน'
@@ -302,7 +323,9 @@ export const LoginModal: React.FC<Props> = ({
                 required
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="กรอกรหัสผ่านที่ Admin กำหนด"
+                placeholder={
+                  loginTab === 'executive' ? 'กรอกรหัสผ่านผู้บริหาร' : 'กรอกรหัสผ่านที่ Admin กำหนด'
+                }
                 className="clay-input w-full pl-10 pr-3 py-2.5 text-sm"
               />
             </div>
@@ -343,6 +366,8 @@ export const LoginModal: React.FC<Props> = ({
           <div>
             {loginTab === 'admin'
               ? 'เฉพาะผู้ดูแลระบบ (Admin) · สามารถเปลี่ยนรหัสผ่านและกำหนดรหัสผ่านให้ผู้ใช้ทุกคนได้'
+              : loginTab === 'executive'
+              ? 'สำหรับผู้บริหารสถานศึกษา · ดูภาพรวม อนุมัติแผน และติดตามความคืบหน้าระดับโรงเรียน'
               : 'รหัสผ่านสำหรับครู นักเรียน และผู้ปกครอง กำหนดโดยผู้ดูแลระบบ (Admin) เท่านั้น'}
           </div>
           <div className="font-bold text-[#92C2C2]">Dev By Kru.gorthailand</div>
