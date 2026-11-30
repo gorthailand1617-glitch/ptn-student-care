@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Lock, Mail, LogIn, X, ShieldCheck, Briefcase, UserCheck, GraduationCap, Users } from 'lucide-react';
+import { Lock, Mail, LogIn, X, ShieldCheck, Briefcase, UserCheck, GraduationCap, Users, Eye, EyeOff } from 'lucide-react';
 import { AdminCredential, Student, TeacherStaff } from '../types';
 import { isFirebaseConfigured } from '../services/dataService';
 import {
@@ -38,6 +38,7 @@ export const LoginModal: React.FC<Props> = ({
   const [loginTab, setLoginTab] = useState<LoginTab>(initialCode ? 'student_parent' : 'admin');
   const [username, setUsername] = useState(initialCode || 'admin');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [familyRole, setFamilyRole] = useState<'student' | 'parent'>('parent');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -71,6 +72,7 @@ export const LoginModal: React.FC<Props> = ({
       setUsername('');
     }
     setPassword('');
+    setShowPassword(false);
     setError('');
   }, [open, initialCode]);
 
@@ -89,6 +91,7 @@ export const LoginModal: React.FC<Props> = ({
     setLoginTab(next);
     setError('');
     setPassword('');
+    setShowPassword(false);
     if (next === 'admin') setUsername('admin');
     else if (next === 'executive') setUsername('Boss');
     else if (next === 'student_parent') setUsername(initialCode || '');
@@ -318,7 +321,7 @@ export const LoginModal: React.FC<Props> = ({
               <input
                 id="login-password"
                 name="password"
-                type="password"
+                type={showPassword ? 'text' : 'password'}
                 autoComplete="current-password"
                 required
                 value={password}
@@ -326,8 +329,18 @@ export const LoginModal: React.FC<Props> = ({
                 placeholder={
                   loginTab === 'executive' ? 'กรอกรหัสผ่านผู้บริหาร' : 'กรอกรหัสผ่านที่ Admin กำหนด'
                 }
-                className="clay-input w-full pl-10 pr-3 py-2.5 text-sm"
+                className="clay-input w-full pl-10 pr-10 py-2.5 text-sm"
               />
+              <button
+                type="button"
+                onClick={() => setShowPassword((v) => !v)}
+                aria-label={showPassword ? 'ซ่อนรหัสผ่าน' : 'แสดงรหัสผ่าน'}
+                aria-pressed={showPassword}
+                title={showPassword ? 'ซ่อนรหัสผ่าน' : 'แสดงรหัสผ่าน'}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-lg opacity-70 hover:opacity-100 transition"
+              >
+                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
             </div>
           </div>
 

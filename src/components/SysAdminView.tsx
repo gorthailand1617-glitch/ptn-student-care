@@ -11,6 +11,8 @@ import {
   History,
   KeyRound,
   Lock,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import { AdminCredential, SchoolProfile, Student, TeacherStaff } from '../types';
 import { ConfirmDialogState } from './ui/ClayPrimitives';
@@ -45,6 +47,31 @@ const STAFF_ROLE_LABELS: Record<TeacherStaff['staffRole'], string> = {
 };
 
 const MAX_BACKUP_BYTES = 10 * 1024 * 1024;
+
+const PasswordToggleInput: React.FC<
+  Omit<React.InputHTMLAttributes<HTMLInputElement>, 'type'> & { wrapperClassName?: string }
+> = ({ wrapperClassName = '', className = '', ...props }) => {
+  const [visible, setVisible] = useState(false);
+  return (
+    <div className={`relative ${wrapperClassName}`}>
+      <input
+        {...props}
+        type={visible ? 'text' : 'password'}
+        className={`${className} w-full pr-9`}
+      />
+      <button
+        type="button"
+        onClick={() => setVisible((v) => !v)}
+        aria-label={visible ? 'ซ่อนรหัสผ่าน' : 'แสดงรหัสผ่าน'}
+        aria-pressed={visible}
+        title={visible ? 'ซ่อนรหัสผ่าน' : 'แสดงรหัสผ่าน'}
+        className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-lg opacity-70 hover:opacity-100 transition"
+      >
+        {visible ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+      </button>
+    </div>
+  );
+};
 
 export const SysAdminView: React.FC<Props> = ({
   tab,
@@ -427,10 +454,9 @@ export const SysAdminView: React.FC<Props> = ({
           รหัสผ่านถูกจัดเก็บด้วยอัลกอริทึม PBKDF2-SHA256 แบบใส่ Salt เฉพาะตัว ไม่เก็บรหัสผ่านจริงในโค้ด
         </p>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-          <input
+          <PasswordToggleInput
             id="admin-pw-current"
             name="currentAdminPassword"
-            type="password"
             autoComplete="current-password"
             required
             value={currentAdminPw}
@@ -438,10 +464,9 @@ export const SysAdminView: React.FC<Props> = ({
             placeholder="รหัสผ่าน Admin ปัจจุบัน"
             className="clay-input px-3 py-2 text-sm"
           />
-          <input
+          <PasswordToggleInput
             id="admin-pw-new"
             name="newAdminPassword"
-            type="password"
             autoComplete="new-password"
             required
             value={newAdminPw}
@@ -449,10 +474,9 @@ export const SysAdminView: React.FC<Props> = ({
             placeholder="รหัสผ่านใหม่ (อย่างน้อย 6 ตัว)"
             className="clay-input px-3 py-2 text-sm"
           />
-          <input
+          <PasswordToggleInput
             id="admin-pw-confirm"
             name="confirmAdminPassword"
-            type="password"
             autoComplete="new-password"
             required
             value={confirmAdminPw}
@@ -500,10 +524,9 @@ export const SysAdminView: React.FC<Props> = ({
             placeholder="เบอร์โทรติดต่อ"
             className="clay-input px-3 py-2 text-sm"
           />
-          <input
+          <PasswordToggleInput
             id="staff-add-password"
             name="staffPassword"
-            type="password"
             autoComplete="new-password"
             value={staffPassword}
             onChange={(e) => setStaffPassword(e.target.value)}
@@ -624,13 +647,13 @@ export const SysAdminView: React.FC<Props> = ({
 
                 {isEditingPw && (
                   <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-white/15">
-                    <input
-                      type="password"
+                    <PasswordToggleInput
                       autoComplete="new-password"
                       value={staffPwDraft}
                       onChange={(e) => setStaffPwDraft(e.target.value)}
                       placeholder={`กำหนดรหัสผ่านใหม่ให้ ${s.name} (≥6 ตัว)`}
-                      className="clay-input px-3 py-1.5 text-xs flex-1 min-w-[200px]"
+                      wrapperClassName="flex-1 min-w-[200px]"
+                      className="clay-input px-3 py-1.5 text-xs"
                     />
                     <button
                       type="button"
@@ -798,13 +821,13 @@ export const SysAdminView: React.FC<Props> = ({
 
                   {isEditingThis && editingStudentPw && (
                     <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-white/15">
-                      <input
-                        type="password"
+                      <PasswordToggleInput
                         autoComplete="new-password"
                         value={studentPwDraft}
                         onChange={(e) => setStudentPwDraft(e.target.value)}
                         placeholder={`รหัสผ่านสำหรับ${editingStudentPw.kind === 'student' ? 'นักเรียน' : 'ผู้ปกครอง'} (≥6 ตัว)`}
-                        className="clay-input px-3 py-1.5 text-xs flex-1 min-w-[200px]"
+                        wrapperClassName="flex-1 min-w-[200px]"
+                        className="clay-input px-3 py-1.5 text-xs"
                       />
                       <button
                         type="button"
