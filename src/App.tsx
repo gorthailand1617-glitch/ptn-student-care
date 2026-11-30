@@ -57,6 +57,7 @@ import {
 } from './services/dataService';
 import { AuthSession, logoutFirebase, subscribeFirebaseAuth } from './services/authService';
 import { generateSalt, hashPassword } from './utils/passwordCrypto';
+import { StudentPasswordImportEntry } from './utils/excelParser';
 import { createSupportPlan, getEffectiveRisk, getGraduationCriteria, PATHWAYS_SHORT } from './utils/riskEngine';
 import {
   loadFirestoreAppData,
@@ -416,6 +417,91 @@ export function App() {
       `Admin กำหนดรหัสผ่าน${kind === 'student' ? 'นักเรียน' : 'ผู้ปกครอง'} ให้ ${target.name} (${target.code})`,
       `บันทึกรหัสผ่าน${kind === 'student' ? 'นักเรียน' : 'ผู้ปกครอง'}ของ ${target.name} แล้ว`
     );
+  };
+
+  const handleBulkSetStudentPasswords = async (
+    entries: StudentPasswordImportEntry[],
+    onProgress?: (done: number, total: number) => void
+  ): Promise<{ studentUpdated: number; parentUpdated: number; notFoundCodes: string[] }> => {
+    const byCode = new Map(students.map((s) => [s.code, s]));
+    const notFoundSet = new Set<string>();
+    const validEntries: StudentPasswordImportEntry[] = [];
+
+    entries.forEach((entry) => {
+      if (!byCode.has(entry.code)) {
+        notFoundSet.add(entry.code);
+        return;
+      }
+      if (entry.studentPassword || entry.parentPassword) {
+        validEntries.push(entry);
+      }
+    });
+
+    const updatedMap = new Map<string, Student>();
+    let studentUpdated = 0;
+    let parentUpdated = 0;
+    const total = validEntries.length;
+    const CHUNK_SIZE = 10;
+
+    for (let i = 0; i < validEntries.length; i += CHUNK_SIZE) {
+      const slice = validEntries.slice(i, i + CHUNK_SIZE);
+      const hashedBatch = await Promise.all(
+        slice.map(async (entry) => {
+          const base = updatedMap.get(entry.code) || byCode.get(entry.code)!;
+          let next = { ...base };
+          let stuDelta = 0;
+          let parDelta = 0;
+
+          if (entry.studentPassword) {
+            const salt = generateSalt();
+            const hash = await hashPassword(entry.studentPassword, salt);
+            next = { ...next, studentPasswordHash: hash, studentPasswordSalt: salt };
+            stuDelta = 1;
+          }
+          if (entry.parentPassword) {
+            const salt = generateSalt();
+            const hash = await hashPassword(entry.parentPassword, salt);
+            next = { ...next, parentPasswordHash: hash, parentPasswordSalt: salt };
+            parDelta = 1;
+          }
+          return { next, stuDelta, parDelta };
+        })
+      );
+
+      hashedBatch.forEach(({ next, stuDelta, parDelta }) => {
+        updatedMap.set(next.code, next);
+        studentUpdated += stuDelta;
+        parentUpdated += parDelta;
+      });
+
+      onProgress?.(Math.min(i + slice.length, total), total);
+      await new Promise((r) => setTimeout(r, 0));
+    }
+
+    if (updatedMap.size > 0) {
+      const updatedById = new Map(Array.from(updatedMap.values()).map((s) => [s.id, s]));
+      setStudents((prev) => prev.map((s) => updatedById.get(s.id) || s));
+
+      if (!demoMode && authSession?.mode === 'firebase') {
+        updatedMap.forEach((stu) => {
+          void syncStudentToFirestore(stu);
+        });
+      }
+
+      appendAudit(
+        `Admin กำหนดรหัสผ่านแบบกลุ่มสำเร็จ (นักเรียน ${studentUpdated} คน, ผู้ปกครอง ${parentUpdated} คน)`,
+        'sysadmin'
+      );
+      showToast(
+        `บันทึกรหัสผ่านแบบกลุ่มแล้ว: นักเรียน ${studentUpdated} คน · ผู้ปกครอง ${parentUpdated} คน`
+      );
+    }
+
+    return {
+      studentUpdated,
+      parentUpdated,
+      notFoundCodes: Array.from(notFoundSet),
+    };
   };
 
   const handleBulkAssign = (studentIds: string[], pathwayIndex: number) => {
@@ -811,6 +897,7 @@ export function App() {
                 showToast(action);
               }}
               onSetStudentPassword={handleSetStudentPassword}
+              onBulkSetStudentPasswords={handleBulkSetStudentPasswords}
               onAddStudent={(code, name, room, parentPhone) => {
                 if (!/^[A-Za-z0-9_-]{3,32}$/.test(code)) {
                   showToast('รหัสนักเรียนต้องเป็นตัวเลขหรือตัวอักษร 3–32 ตัว (ห้ามมีอักขระพิเศษ)', 'warning');

@@ -84,3 +84,24 @@ export function getEnvExecutiveCredential(): AdminCredential | null {
   if (!salt || !hash) return null;
   return { salt, hash, updatedAt: 'env' };
 }
+
+const RANDOM_PASSWORD_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
+
+/**
+ * Generates an unambiguous alphanumeric password using rejection sampling over Web Crypto CSPRNG.
+ */
+export function generateRandomPassword(length = 8): string {
+  const alphabetLen = RANDOM_PASSWORD_ALPHABET.length;
+  const maxValid = 256 - (256 % alphabetLen);
+  let out = '';
+  const buf = new Uint8Array(Math.max(16, length * 2));
+  while (out.length < length) {
+    crypto.getRandomValues(buf);
+    for (let i = 0; i < buf.length && out.length < length; i++) {
+      if (buf[i] < maxValid) {
+        out += RANDOM_PASSWORD_ALPHABET[buf[i] % alphabetLen];
+      }
+    }
+  }
+  return out;
+}

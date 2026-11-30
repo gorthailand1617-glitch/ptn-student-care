@@ -698,3 +698,278 @@ export function exportAnonymizedResearchCsv(students: Student[], cfg: RiskConfig
     `PTN-Research-Anonymized-${new Date().toISOString().slice(0, 10)}.csv`
   );
 }
+
+export interface StudentPasswordImportEntry {
+  code: string;
+  studentPassword?: string;
+  parentPassword?: string;
+  rowNumber: number;
+}
+
+export interface StudentPasswordParseResult {
+  entries: StudentPasswordImportEntry[];
+  blankRows: number;
+  errors: string[];
+}
+
+function sortStudentsForExport(students: Student[]): Student[] {
+  return [...students].sort((a, b) => {
+    const r = a.room.localeCompare(b.room, 'th');
+    if (r !== 0) return r;
+    if (a.no !== b.no) return a.no - b.no;
+    return a.code.localeCompare(b.code);
+  });
+}
+
+function parseCsvLine(line: string, delimiter: string): string[] {
+  const fields: string[] = [];
+  let current = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (inQuotes) {
+      if (ch === '"' && line[i + 1] === '"') {
+        current += '"';
+        i++;
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        current += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === delimiter) {
+      fields.push(current.trim());
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  fields.push(current.trim());
+  return fields;
+}
+
+const PASSWORD_EXPORT_HEADERS = [
+  'เลขประจำตัว',
+  'ชื่อ - สกุล',
+  'ห้อง',
+  'สถานะรหัส นร.',
+  'สถานะรหัส ผปค.',
+  'รหัสผ่านนักเรียนใหม่ (≥6 ตัว)',
+  'รหัสผ่านผู้ปกครองใหม่ (≥6 ตัว)',
+];
+
+/**
+ * Exports a student & parent password template Excel (.xlsx) workbook sorted by room and number.
+ */
+export async function exportStudentPasswordTemplateExcel(
+  students: Student[],
+  prefilled?: Record<string, { studentPassword?: string; parentPassword?: string }>,
+  filename?: string
+) {
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('StudentPasswords');
+
+  const headerRow = ws.addRow(PASSWORD_EXPORT_HEADERS);
+  headerRow.eachCell((cell) => {
+    cell.font = { bold: true, color: { argb: 'FF2B3E50' } };
+    cell.fill = {
+      type: 'pattern',
+      pattern: 'solid',
+      fgColor: { argb: 'FFE6EEF2' },
+    };
+  });
+
+  ws.columns = [
+    { width: 16, style: { numFmt: '@' } },
+    { width: 28 },
+    { width: 12 },
+    { width: 16 },
+    { width: 16 },
+    { width: 28, style: { numFmt: '@' } },
+    { width: 28, style: { numFmt: '@' } },
+  ];
+
+  const sorted = sortStudentsForExport(students);
+  sorted.forEach((s) => {
+    const hasStuPw = Boolean(s.studentPasswordHash && s.studentPasswordSalt);
+    const hasParPw = Boolean(s.parentPasswordHash && s.parentPasswordSalt);
+    const extra = prefilled?.[s.code];
+    const row = ws.addRow([
+      sanitizeSpreadsheetCell(s.code),
+      sanitizeSpreadsheetCell(s.name),
+      sanitizeSpreadsheetCell(s.room),
+      hasStuPw ? 'ตั้งแล้ว' : 'ยังไม่ตั้ง',
+      hasParPw ? 'ตั้งแล้ว' : 'ยังไม่ตั้ง',
+      sanitizeSpreadsheetCell(extra?.studentPassword || ''),
+      sanitizeSpreadsheetCell(extra?.parentPassword || ''),
+    ]);
+    row.getCell(1).numFmt = '@';
+    row.getCell(6).numFmt = '@';
+    row.getCell(7).numFmt = '@';
+  });
+
+  const buffer = await wb.xlsx.writeBuffer();
+  const outName = filename || `PTN-Student-Password-Template-${new Date().toISOString().slice(0, 10)}.xlsx`;
+  triggerBlobDownload(
+    new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
+    outName
+  );
+}
+
+/**
+ * Exports the student & parent password template as UTF-8 BOM CSV.
+ */
+export function exportStudentPasswordTemplateCsv(students: Student[]) {
+  const sorted = sortStudentsForExport(students);
+  const rows = sorted.map((s) => {
+    const hasStuPw = Boolean(s.studentPasswordHash && s.studentPasswordSalt);
+    const hasParPw = Boolean(s.parentPasswordHash && s.parentPasswordSalt);
+    return [
+      s.code,
+      s.name,
+      s.room,
+      hasStuPw ? 'ตั้งแล้ว' : 'ยังไม่ตั้ง',
+      hasParPw ? 'ตั้งแล้ว' : 'ยังไม่ตั้ง',
+      '',
+      '',
+    ]
+      .map(escapeCsvField)
+      .join(',');
+  });
+
+  const csvContent = '\uFEFF' + [PASSWORD_EXPORT_HEADERS.map(escapeCsvField).join(','), ...rows].join('\n');
+  triggerBlobDownload(
+    new Blob([csvContent], { type: 'text/csv;charset=utf-8;' }),
+    `PTN-Student-Password-Template-${new Date().toISOString().slice(0, 10)}.csv`
+  );
+}
+
+/**
+ * Parses an imported .xlsx or .csv file containing student/parent passwords.
+ */
+export async function parseStudentPasswordFile(file: File): Promise<StudentPasswordParseResult> {
+  if (file.size > 5 * 1024 * 1024) {
+    throw new Error('ไฟล์มีขนาดใหญ่เกิน 5 MB กรุณาแบ่งไฟล์ก่อนนำเข้า');
+  }
+
+  const lowerName = file.name.toLowerCase();
+  const rawRows: string[][] = [];
+
+  if (lowerName.endsWith('.xlsx')) {
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(await file.arrayBuffer());
+    const sheet = wb.worksheets[0];
+    if (!sheet) {
+      throw new Error('ไม่พบชีตข้อมูลในไฟล์ Excel');
+    }
+    sheet.eachRow({ includeEmpty: false }, (row) => {
+      const cols: string[] = [];
+      const maxCol = Math.max(7, row.cellCount);
+      for (let c = 1; c <= maxCol; c++) {
+        cols.push(cellValueToString(row.getCell(c).value).trim());
+      }
+      rawRows.push(cols);
+    });
+  } else if (lowerName.endsWith('.csv') || lowerName.endsWith('.txt')) {
+    const text = (await file.text()).replace(/^\uFEFF/, '');
+    const lines = text.split(/\r?\n/).filter((l) => l.trim().length > 0);
+    if (lines.length === 0) {
+      throw new Error('ไม่พบข้อมูลในไฟล์ CSV');
+    }
+    const firstLine = lines[0];
+    const delimiter = firstLine.includes('\t') && !firstLine.includes(',') ? '\t' : ',';
+    lines.forEach((line) => rawRows.push(parseCsvLine(line, delimiter)));
+  } else {
+    throw new Error('รองรับเฉพาะไฟล์ .xlsx หรือ .csv เท่านั้น');
+  }
+
+  if (rawRows.length === 0) {
+    throw new Error('ไม่พบแถวข้อมูลในไฟล์ที่นำเข้า');
+  }
+
+  const firstRow = rawRows[0].map((v) => v.toLowerCase().trim());
+  const looksLikeHeader = firstRow.some(
+    (h) =>
+      h.includes('เลขประจำตัว') ||
+      h.includes('รหัสนักเรียน') ||
+      h.includes('รหัสผ่าน') ||
+      h === 'code' ||
+      h.includes('password')
+  );
+
+  let codeIdx = 0;
+  let stuPwIdx = firstRow.length >= 6 ? 5 : 1;
+  let parPwIdx = firstRow.length >= 7 ? 6 : 2;
+  let startRow = 0;
+
+  if (looksLikeHeader) {
+    startRow = 1;
+    const foundCode = firstRow.findIndex(
+      (h) => h.includes('เลขประจำตัว') || h.includes('รหัสนักเรียน') || h === 'รหัส' || h === 'code'
+    );
+    const foundStu = firstRow.findIndex(
+      (h) => h.includes('รหัสผ่านนักเรียน') || h.includes('student_password') || h.includes('studentpassword')
+    );
+    const foundPar = firstRow.findIndex(
+      (h) => h.includes('รหัสผ่านผู้ปกครอง') || h.includes('parent_password') || h.includes('parentpassword')
+    );
+    if (foundCode !== -1) codeIdx = foundCode;
+    if (foundStu !== -1) stuPwIdx = foundStu;
+    if (foundPar !== -1) parPwIdx = foundPar;
+  }
+
+  const entries: StudentPasswordImportEntry[] = [];
+  const errors: string[] = [];
+  let blankRows = 0;
+
+  for (let i = startRow; i < rawRows.length; i++) {
+    const cols = rawRows[i];
+    const rowNumber = i + 1;
+    const rawCode = (cols[codeIdx] ?? '').replace(/\.0$/, '').trim();
+    const rawStuPw = (cols[stuPwIdx] ?? '').trim();
+    const rawParPw = (cols[parPwIdx] ?? '').trim();
+
+    if (!rawCode && !rawStuPw && !rawParPw) continue;
+
+    if (!rawStuPw && !rawParPw) {
+      blankRows++;
+      continue;
+    }
+
+    if (!/^[A-Za-z0-9_-]{3,32}$/.test(rawCode)) {
+      errors.push(`แถว ${rowNumber}: รหัสนักเรียนไม่ถูกต้อง`);
+      continue;
+    }
+
+    let validStuPw: string | undefined;
+    let validParPw: string | undefined;
+
+    if (rawStuPw) {
+      if (rawStuPw.length < 6 || rawStuPw.length > 128) {
+        errors.push(`แถว ${rowNumber} (รหัส ${rawCode}): รหัสผ่านนักเรียนต้องมี 6–128 ตัวอักษร`);
+      } else {
+        validStuPw = rawStuPw;
+      }
+    }
+
+    if (rawParPw) {
+      if (rawParPw.length < 6 || rawParPw.length > 128) {
+        errors.push(`แถว ${rowNumber} (รหัส ${rawCode}): รหัสผ่านผู้ปกครองต้องมี 6–128 ตัวอักษร`);
+      } else {
+        validParPw = rawParPw;
+      }
+    }
+
+    if (validStuPw || validParPw) {
+      entries.push({
+        code: rawCode,
+        studentPassword: validStuPw,
+        parentPassword: validParPw,
+        rowNumber,
+      });
+    }
+  }
+
+  return { entries, blankRows, errors };
+}

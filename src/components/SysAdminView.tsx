@@ -13,10 +13,24 @@ import {
   Lock,
   Eye,
   EyeOff,
+  FileSpreadsheet,
+  Sparkles,
 } from 'lucide-react';
 import { AdminCredential, SchoolProfile, Student, TeacherStaff } from '../types';
 import { ConfirmDialogState } from './ui/ClayPrimitives';
-import { generateSalt, getEnvAdminCredential, hashPassword, verifyPassword } from '../utils/passwordCrypto';
+import {
+  generateRandomPassword,
+  generateSalt,
+  getEnvAdminCredential,
+  hashPassword,
+  verifyPassword,
+} from '../utils/passwordCrypto';
+import {
+  exportStudentPasswordTemplateCsv,
+  exportStudentPasswordTemplateExcel,
+  parseStudentPasswordFile,
+  StudentPasswordImportEntry,
+} from '../utils/excelParser';
 
 interface Props {
   tab: number; // 0=จัดการผู้ใช้ทุกคน, 1=ตั้งค่าโรงเรียน/ปีการศึกษา, 2=สำรองข้อมูล/Snapshot
@@ -27,6 +41,10 @@ interface Props {
   onUpdateAdminCredential: (next: AdminCredential) => void;
   onUpdateStaff: (next: TeacherStaff[], auditAction: string) => void;
   onSetStudentPassword: (studentId: string, kind: 'student' | 'parent', password: string) => Promise<void>;
+  onBulkSetStudentPasswords: (
+    entries: StudentPasswordImportEntry[],
+    onProgress?: (done: number, total: number) => void
+  ) => Promise<{ studentUpdated: number; parentUpdated: number; notFoundCodes: string[] }>;
   onAddStudent: (code: string, name: string, room: string, parentPhone: string) => void;
   onDeleteStudent: (studentId: string) => void;
   onRequestConfirm: (dialog: Omit<ConfirmDialogState, 'open'>) => void;
@@ -82,6 +100,7 @@ export const SysAdminView: React.FC<Props> = ({
   onUpdateAdminCredential,
   onUpdateStaff,
   onSetStudentPassword,
+  onBulkSetStudentPasswords,
   onAddStudent,
   onDeleteStudent,
   onRequestConfirm,
@@ -105,6 +124,15 @@ export const SysAdminView: React.FC<Props> = ({
   const [staffPwDraft, setStaffPwDraft] = useState('');
   const [editingStudentPw, setEditingStudentPw] = useState<{ id: string; kind: 'student' | 'parent' } | null>(null);
   const [studentPwDraft, setStudentPwDraft] = useState('');
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkProgress, setBulkProgress] = useState<{ done: number; total: number } | null>(null);
+  const [bulkSummary, setBulkSummary] = useState<{
+    studentUpdated: number;
+    parentUpdated: number;
+    blankRows: number;
+    notFoundCount: number;
+    errors: string[];
+  } | null>(null);
 
   // Admin passcode change state
   const [currentAdminPw, setCurrentAdminPw] = useState('');
@@ -127,6 +155,119 @@ export const SysAdminView: React.FC<Props> = ({
 
   const toggleRoom = (r: string) => {
     setSelectedRooms((prev) => (prev.includes(r) ? prev.filter((x) => x !== r) : [...prev, r]));
+  };
+
+  const stuPwCount = useMemo(
+    () => students.filter((s) => Boolean(s.studentPasswordHash && s.studentPasswordSalt)).length,
+    [students]
+  );
+  const parPwCount = useMemo(
+    () => students.filter((s) => Boolean(s.parentPasswordHash && s.parentPasswordSalt)).length,
+    [students]
+  );
+
+  const handlePasswordFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setBulkBusy(true);
+    setBulkProgress(null);
+    setBulkSummary(null);
+    try {
+      const parsed = await parseStudentPasswordFile(file);
+      if (parsed.entries.length === 0) {
+        setBulkSummary({
+          studentUpdated: 0,
+          parentUpdated: 0,
+          blankRows: parsed.blankRows,
+          notFoundCount: 0,
+          errors: parsed.errors,
+        });
+        onNotify?.('ไม่พบรหัสผ่านใหม่ที่นำเข้าได้ในไฟล์ (ช่องรหัสผ่านว่าง หรือรูปแบบไม่ถูกต้อง)', 'warning');
+        return;
+      }
+
+      const res = await onBulkSetStudentPasswords(parsed.entries, (done, total) => {
+        setBulkProgress({ done, total });
+      });
+      const notFoundErrors = res.notFoundCodes.map((c) => `ไม่พบรหัสนักเรียน ${c} ในระบบ`);
+      setBulkSummary({
+        studentUpdated: res.studentUpdated,
+        parentUpdated: res.parentUpdated,
+        blankRows: parsed.blankRows,
+        notFoundCount: res.notFoundCodes.length,
+        errors: [...parsed.errors, ...notFoundErrors],
+      });
+    } catch (err) {
+      onNotify?.(err instanceof Error ? err.message : 'นำเข้าไฟล์รหัสผ่านไม่สำเร็จ', 'warning');
+    } finally {
+      setBulkBusy(false);
+      setBulkProgress(null);
+    }
+  };
+
+  const handleAutoGeneratePasswords = () => {
+    const prefilled: Record<string, { studentPassword?: string; parentPassword?: string }> = {};
+    const entries: StudentPasswordImportEntry[] = [];
+    let unsetStu = 0;
+    let unsetPar = 0;
+
+    students.forEach((s, idx) => {
+      const needStu = !(s.studentPasswordHash && s.studentPasswordSalt);
+      const needPar = !(s.parentPasswordHash && s.parentPasswordSalt);
+      if (!needStu && !needPar) return;
+
+      const stuPw = needStu ? generateRandomPassword(8) : undefined;
+      const parPw = needPar ? generateRandomPassword(8) : undefined;
+      if (stuPw) unsetStu++;
+      if (parPw) unsetPar++;
+      prefilled[s.code] = { studentPassword: stuPw, parentPassword: parPw };
+      entries.push({
+        code: s.code,
+        studentPassword: stuPw,
+        parentPassword: parPw,
+        rowNumber: idx + 1,
+      });
+    });
+
+    if (entries.length === 0) {
+      onNotify?.('นักเรียนและผู้ปกครองทุกคนมีรหัสผ่านครบแล้ว', 'info');
+      return;
+    }
+
+    onRequestConfirm({
+      title: 'ยืนยันการสุ่มรหัสผ่านอัตโนมัติ & ส่งออก Excel',
+      description: `ระบบจะสร้างรหัสผ่านแบบสุ่ม 8 หลักสำหรับบัญชีที่ยังไม่ตั้งรหัสผ่าน (นักเรียน ${unsetStu} คน, ผู้ปกครอง ${unsetPar} คน) และดาวน์โหลดเป็นไฟล์ Excel ทันที — กรุณาเก็บรักษาไฟล์เป็นความลับและลบออกหลังแจกจ่ายแล้ว`,
+      confirmLabel: 'สุ่มรหัสและดาวน์โหลด Excel',
+      onConfirm: async () => {
+        setBulkBusy(true);
+        setBulkProgress(null);
+        setBulkSummary(null);
+        try {
+          const res = await onBulkSetStudentPasswords(entries, (done, total) => {
+            setBulkProgress({ done, total });
+          });
+          await exportStudentPasswordTemplateExcel(
+            students,
+            prefilled,
+            `PTN-Student-Passwords-Generated-${new Date().toISOString().slice(0, 10)}.xlsx`
+          );
+          setBulkSummary({
+            studentUpdated: res.studentUpdated,
+            parentUpdated: res.parentUpdated,
+            blankRows: 0,
+            notFoundCount: res.notFoundCodes.length,
+            errors: [],
+          });
+        } catch (err) {
+          onNotify?.(err instanceof Error ? err.message : 'สุ่มรหัสผ่านไม่สำเร็จ', 'warning');
+        } finally {
+          setBulkBusy(false);
+          setBulkProgress(null);
+        }
+      },
+    });
   };
 
   const handleAddStaff = async (e: React.FormEvent) => {
@@ -737,6 +878,117 @@ export const SysAdminView: React.FC<Props> = ({
             + เพิ่มนักเรียน
           </button>
         </form>
+
+        {/* Bulk Password Export / Import Toolbar */}
+        <div className="clay-card-light p-3.5 rounded-2xl space-y-2.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="font-bold text-[#2B3E50] flex items-center gap-1.5">
+              <FileSpreadsheet className="w-4 h-4 text-[#4A7C82]" />
+              ส่งออก / นำเข้ารหัสผ่านนักเรียนและผู้ปกครองแบบกลุ่ม (.xlsx / .csv)
+            </div>
+            <div className="text-[11px] text-slate-600 font-semibold">
+              นร. ตั้งรหัสแล้ว {stuPwCount}/{students.length} คน · ผปค. ตั้งรหัสแล้ว {parPwCount}/{students.length} คน
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={bulkBusy}
+              onClick={async () => {
+                await exportStudentPasswordTemplateExcel(students);
+                onNotify?.('ดาวน์โหลดไฟล์แม่แบบรหัสผ่าน (.xlsx) เรียบร้อยแล้ว');
+              }}
+              className="clay-btn-soft px-3 py-1.5 text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
+            >
+              <Download className="w-3.5 h-3.5" /> ส่งออกแม่แบบ Excel (.xlsx)
+            </button>
+
+            <button
+              type="button"
+              disabled={bulkBusy}
+              onClick={() => {
+                exportStudentPasswordTemplateCsv(students);
+                onNotify?.('ดาวน์โหลดไฟล์แม่แบบรหัสผ่าน (.csv) เรียบร้อยแล้ว');
+              }}
+              className="clay-btn-soft px-3 py-1.5 text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
+            >
+              <Download className="w-3.5 h-3.5" /> ส่งออกแม่แบบ CSV (.csv)
+            </button>
+
+            <label
+              className={`clay-btn-primary px-3.5 py-1.5 text-xs font-bold inline-flex items-center gap-1.5 ${
+                bulkBusy ? 'opacity-50 pointer-events-none' : 'cursor-pointer'
+              }`}
+            >
+              <Upload className="w-3.5 h-3.5" /> นำเข้าไฟล์รหัสผ่าน (.xlsx / .csv)
+              <input
+                type="file"
+                accept=".xlsx,.csv"
+                disabled={bulkBusy}
+                onChange={handlePasswordFileChange}
+                className="hidden"
+              />
+            </label>
+
+            <button
+              type="button"
+              disabled={bulkBusy}
+              onClick={handleAutoGeneratePasswords}
+              className="clay-btn-soft px-3 py-1.5 text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-[#4A7C82]" /> สุ่มรหัสให้คนที่ยังไม่ตั้ง & ส่งออก Excel
+            </button>
+          </div>
+
+          <p className="text-[11px] text-slate-500">
+            กรอกรหัสผ่านตั้งแต่ 6 ตัวอักษรขึ้นไปในคอลัมน์ “รหัสผ่านนักเรียนใหม่” หรือ “รหัสผ่านผู้ปกครองใหม่” (เว้นว่างช่องที่ไม่ต้องการเปลี่ยน) แล้วนำเข้าไฟล์กลับมา ระบบจะเข้ารหัส PBKDF2-SHA256 อัตโนมัติ
+          </p>
+
+          {bulkBusy && bulkProgress && (
+            <div className="space-y-1 pt-1">
+              <div className="flex justify-between text-[11px] font-semibold text-[#2B3E50]">
+                <span>กำลังเข้ารหัส PBKDF2-SHA256...</span>
+                <span>{bulkProgress.done}/{bulkProgress.total} คน</span>
+              </div>
+              <div className="h-2 rounded-full bg-slate-300/60 overflow-hidden">
+                <div
+                  className="h-full bg-[#4A7C82] transition-all"
+                  style={{ width: `${Math.round((bulkProgress.done / Math.max(1, bulkProgress.total)) * 100)}%` }}
+                />
+              </div>
+            </div>
+          )}
+
+          {bulkSummary && (
+            <div className="rounded-xl bg-white/10 border border-white/15 p-2.5 space-y-1 text-[11px]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-bold text-[#2B3E50]">
+                  สรุปผลการจัดการรหัสผ่านแบบกลุ่ม: นักเรียน {bulkSummary.studentUpdated} คน · ผู้ปกครอง {bulkSummary.parentUpdated} คน
+                  {bulkSummary.blankRows > 0 && ` · ข้ามแถวว่าง ${bulkSummary.blankRows} แถว`}
+                  {bulkSummary.notFoundCount > 0 && ` · ไม่พบรหัส ${bulkSummary.notFoundCount} รายการ`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setBulkSummary(null)}
+                  className="text-slate-500 hover:text-slate-700 font-semibold"
+                >
+                  ปิด
+                </button>
+              </div>
+              {bulkSummary.errors.length > 0 && (
+                <ul className="list-disc pl-4 text-rose-400 space-y-0.5">
+                  {bulkSummary.errors.slice(0, 6).map((errMsg, idx) => (
+                    <li key={idx}>{errMsg}</li>
+                  ))}
+                  {bulkSummary.errors.length > 6 && (
+                    <li>และอีก {bulkSummary.errors.length - 6} รายการ</li>
+                  )}
+                </ul>
+              )}
+            </div>
+          )}
+        </div>
 
         <input
           id="stu-search-manage"
